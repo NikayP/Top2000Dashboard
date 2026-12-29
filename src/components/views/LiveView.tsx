@@ -98,6 +98,7 @@ export function LiveView({
   const [lookupQuery, setLookupQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
+  const [selectedHour, setSelectedHour] = useState<string>("all");
 
   // Index 2026 entries by rank for instant O(1) lookup
   const { entries2026, byRank } = useMemo(() => {
@@ -743,7 +744,10 @@ export function LiveView({
               return (
                 <button
                   key={d.day}
-                  onClick={() => setSelectedDay(d.day)}
+                  onClick={() => {
+                    setSelectedDay(d.day);
+                    setSelectedHour("all");
+                  }}
                   className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium tabular-nums transition ${
                     active
                       ? "bg-[var(--text)] text-[var(--canvas)]"
@@ -767,53 +771,107 @@ export function LiveView({
           </div>
         )}
 
-        {/* Hour-by-hour grid for selected remaining day */}
+        {/* Symmetrical full-width schedule card with hour filter */}
         {activeDayObj && (
-          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-            {activeDayObj.hours.map((h) => {
-              const firstR = h.items[0]?.rank;
-              const lastR = h.items[h.items.length - 1]?.rank;
-              return (
-                <div key={h.hour} className="surface-card rounded-2xl p-5">
-                  <div className="mb-3 flex items-center justify-between border-b border-[var(--border)] pb-3">
-                    <span className="text-sm font-semibold text-[var(--text)] tabular-nums">
-                      {h.hour.replace(" uur", "")}
-                    </span>
-                    <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                      #{firstR} → #{lastR} · {h.items.length} nummers
-                    </span>
-                  </div>
-                  <div className="divide-y divide-[var(--border)]">
-                    {h.items.map((e) => (
-                      <div
-                        key={e.song.id}
-                        onClick={() => onSelectSong(e.song)}
-                        className="-mx-2 flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-2 transition hover:bg-[var(--surface-subtle)]"
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
-                          <span className="w-11 shrink-0 text-xs font-semibold text-[var(--text-muted)] tabular-nums">
-                            #{e.rank}
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium text-[var(--text)]">
-                              {e.song.title}
+          <div className="surface-card overflow-hidden rounded-2xl">
+            {/* Hour quick-filter bar */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] px-5 py-3.5">
+              <button
+                onClick={() => setSelectedHour("all")}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                  selectedHour === "all"
+                    ? "bg-[var(--text)] text-[var(--canvas)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text)]"
+                }`}
+              >
+                Alle uren ({activeDayObj.hours.length})
+              </button>
+              {activeDayObj.hours.map((h) => {
+                const shortH = h.hour.slice(0, 5);
+                const active = selectedHour === h.hour;
+                return (
+                  <button
+                    key={h.hour}
+                    onClick={() => setSelectedHour(h.hour)}
+                    className={`rounded-full px-2.5 py-1 text-xs font-medium tabular-nums transition ${
+                      active
+                        ? "bg-[var(--text)] text-[var(--canvas)]"
+                        : "text-[var(--text-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {shortH}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Symmetrical hour sections */}
+            <div className="divide-y divide-[var(--border)]">
+              {activeDayObj.hours
+                .filter((h) => selectedHour === "all" || h.hour === selectedHour)
+                .map((h) => {
+                  const firstR = h.items[0]?.rank;
+                  const lastR = h.items[h.items.length - 1]?.rank;
+                  return (
+                    <div key={h.hour}>
+                      {/* Full-width hour header */}
+                      <div className="flex items-center justify-between bg-[var(--surface-subtle)]/70 px-5 py-2.5 text-xs">
+                        <span className="font-semibold text-[var(--text)] tabular-nums">
+                          {h.hour.replace(" uur", "")}
+                        </span>
+                        <span className="text-[var(--text-muted)] tabular-nums">
+                          #{firstR} → #{lastR} · {h.items.length} nummers
+                        </span>
+                      </div>
+
+                      {/* Aligned rows */}
+                      <div className="divide-y divide-[var(--border)]">
+                        {h.items.map((e) => (
+                          <div
+                            key={e.song.id}
+                            onClick={() => onSelectSong(e.song)}
+                            className="group grid cursor-pointer grid-cols-[3.5rem_1fr_auto] items-center gap-3 px-5 py-2.5 transition hover:bg-[var(--surface-subtle)] sm:grid-cols-[4rem_1.4fr_1fr_4rem_5.5rem_4.5rem]"
+                          >
+                            <span className="text-sm font-semibold text-[var(--text-muted)] tabular-nums">
+                              #{e.rank}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-medium text-[var(--text)]">
+                                {e.song.title}
+                              </div>
+                              <div className="truncate text-xs text-[var(--text-secondary)] sm:hidden">
+                                {e.song.artist} · {e.song.releaseYear}
+                              </div>
                             </div>
-                            <div className="truncate text-xs text-[var(--text-secondary)] tabular-nums">
-                              {e.song.artist} · {e.song.releaseYear}
+                            <button
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                onSelectArtist(e.song.artist);
+                              }}
+                              className="hidden truncate text-left text-xs text-[var(--text-secondary)] transition hover:text-[var(--text)] hover:underline sm:block"
+                            >
+                              {e.song.artist}
+                            </button>
+                            <span className="hidden text-right text-xs text-[var(--text-muted)] tabular-nums sm:block">
+                              {e.song.releaseYear}
+                            </span>
+                            <div className="hidden justify-end sm:flex">
+                              <Sparkline ranks={e.song.ranks} width={68} height={20} scale="log" />
+                            </div>
+                            <div className="flex justify-end">
+                              <StatusBadge
+                                status={e.status}
+                                delta={e.delta}
+                                yearsAbsent={e.yearsAbsent}
+                              />
                             </div>
                           </div>
-                        </div>
-                        <StatusBadge
-                          status={e.status}
-                          delta={e.delta}
-                          yearsAbsent={e.yearsAbsent}
-                        />
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
+                    </div>
+                  );
+                })}
+            </div>
           </div>
         )}
       </section>
