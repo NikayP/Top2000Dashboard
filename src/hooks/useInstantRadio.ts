@@ -300,6 +300,16 @@ export function useInstantRadio({
         console.warn("MSE stream fallback:", err);
         await startNativeFallback(audio, url);
       }
+
+      // If stream ended unexpectedly while still supposed to be playing, reconnect cleanly
+      if (!controller.signal.aborted) {
+        stopInternal();
+        setTimeout(() => {
+          if (audioRef.current) {
+            void startNativeFallback(audioRef.current, url);
+          }
+        }, 1200);
+      }
     },
     [startNativeFallback, stopInternal]
   );

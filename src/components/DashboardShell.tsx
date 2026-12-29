@@ -51,10 +51,9 @@ export function DashboardShell() {
   // Trigger immediate fresh API sync whenever Icecast inline ICY StreamTitle changes
   const handleStreamTitleChange = useCallback(() => {
     void refreshLive(true);
-    // Secondary check 2s later in case NPO's REST track feed lags Icecast by a moment
-    setTimeout(() => {
-      void refreshLive(true);
-    }, 2000);
+    // Short burst follow-ups in case NPO's REST track feed lags Icecast by a few seconds
+    setTimeout(() => void refreshLive(true), 2000);
+    setTimeout(() => void refreshLive(true), 5500);
   }, [refreshLive]);
 
   const {
@@ -366,11 +365,15 @@ export function DashboardShell() {
             countryNames={countryNames}
             liveData={live.data}
             liveLoading={live.loading}
+            syncMode={live.syncMode}
+            onSetSyncMode={live.setSyncMode}
+            streamOffsetSec={live.streamOffsetSec}
             progressPct={live.progressPct}
             elapsedSec={live.elapsedSec}
             totalSec={live.totalSec}
             remainingSec={live.remainingSec}
             isBetweenTracks={live.isBetweenTracks}
+            betweenReason={live.betweenReason}
             justChanged={live.justChanged}
             onRefresh={() => live.refresh(true)}
             audioState={audioState}

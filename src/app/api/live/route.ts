@@ -16,8 +16,9 @@ interface RawNpoTrack {
   title?: string;
   startdatetime?: string;
   enddatetime?: string;
-  image_url_400x400?: string;
-  image_url_200x200?: string;
+  image_url_400x400?: string | null;
+  image_url_200x200?: string | null;
+  spotify_url?: string | null;
 }
 
 interface RawNpoBroadcast {
@@ -25,13 +26,37 @@ interface RawNpoBroadcast {
   presenters?: string;
   startdatetime?: string;
   stopdatetime?: string;
-  image_url_400x400?: string;
-  image_url_200x200?: string;
+  image_url_400x400?: string | null;
+  image_url_200x200?: string | null;
+}
+
+// Lightweight in-memory caches on the server instance
+let cachedBroadcasts: { data: RawNpoBroadcast[]; fetchedAt: number } | null = null;
+const BROADCASTS_TTL_MS = 60_000;
+
+const oembedThumbCache = new Map<string, string | null>();
+
+function normalizeKeyPart(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function cleanImageUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  // Spotify CDN ignores NPO's appended ?aspect_ratio= params, keep clean URL
+  if (url.startsWith("https://i.scdn.co/")) {
+    return url.split("?")[0];
+  }
+  return url;
 }
 
 function parseNpoTrack(raw: RawNpoTrack): LiveTrackItem {
   const rawTitle = (raw.title || "").trim();
-  const match = rawTitle.match(/^#(\d+)\s*[:\-–]\s*(.+)$/);
+  const match = rawTitle.match(/^#(\d{1,4})\s*[:\-–—.]?\s*(.+)$/);
   const rank = match ? Number(match[1]) : null;
   const title = match ? match[2].trim() : rawTitle;
 
@@ -42,8 +67,60 @@ function parseNpoTrack(raw: RawNpoTrack): LiveTrackItem {
     artist: (raw.artist || "").trim(),
     startTime: raw.startdatetime || "",
     endTime: raw.enddatetime || "",
-    imageUrl: raw.image_url_400x400 || raw.image_url_200x200 || null,
+    imageUrl: cleanImageUrl(raw.image_url_400x400 || raw.image_url_200x200),
+    spotifyUrl: raw.spotify_url || null,
   };
+}
+
+/**
+ * Deduplicate consecutive/duplicate NPO playout pushes (e.g. same track pushed twice 1s apart).
+ * Keeps the first (newest) entry while preserving any non-null imageUrl/spotifyUrl.
+ */
+function deduplicateTracks(tracks: LiveTrackItem[]): LiveTrackItem[] {
+  const result: LiveTrackItem[] = [];
+  const seenKeys = new Map<string, number>();
+
+  for (const t of tracks) {
+    const key = t.rank
+      ? `rank:${t.rank}`
+      : `txt:${normalizeKeyPart(t.artist)}|${normalizeKeyPart(t.title)}`;
+
+    const existingIdx = seenKeys.get(key);
+    if (existingIdx !== undefined) {
+      const existing = result[existingIdx];
+      if (!existing.imageUrl && t.imageUrl) existing.imageUrl = t.imageUrl;
+      if (!existing.spotifyUrl && t.spotifyUrl) existing.spotifyUrl = t.spotifyUrl;
+      continue;
+    }
+
+    seenKeys.set(key, result.length);
+    result.push({ ...t });
+  }
+
+  return result;
+}
+
+/** Fallback cover art via Spotify public oEmbed when NPO returns null image_url */
+async function resolveSpotifyCover(spotifyUrl: string): Promise<string | null> {
+  if (oembedThumbCache.has(spotifyUrl)) {
+    return oembedThumbCache.get(spotifyUrl) ?? null;
+  }
+  try {
+    const res = await fetch(
+      `https://open.spotify.com/oembed?url=${encodeURIComponent(spotifyUrl)}`,
+      { signal: AbortSignal.timeout(1500) }
+    );
+    if (!res.ok) {
+      oembedThumbCache.set(spotifyUrl, null);
+      return null;
+    }
+    const json = (await res.json()) as { thumbnail_url?: string };
+    const thumb = json.thumbnail_url || null;
+    oembedThumbCache.set(spotifyUrl, thumb);
+    return thumb;
+  } catch {
+    return null;
+  }
 }
 
 /** Format current wall-clock time in Europe/Amsterdam as YYYY-MM-DDTHH:mm:ss */
@@ -70,7 +147,7 @@ function toBroadcastInfo(raw: RawNpoBroadcast): LiveBroadcastInfo {
     presenters: (raw.presenters || "").trim(),
     startTime: raw.startdatetime || "",
     endTime: raw.stopdatetime || "",
-    imageUrl: raw.image_url_400x400 || raw.image_url_200x200 || null,
+    imageUrl: cleanImageUrl(raw.image_url_400x400 || raw.image_url_200x200),
   };
 }
 
@@ -105,6 +182,25 @@ function pickBroadcasts(list: RawNpoBroadcast[]): {
   };
 }
 
+async function fetchBroadcastsCached(headers: Record<string, string>): Promise<RawNpoBroadcast[]> {
+  const now = Date.now();
+  if (cachedBroadcasts && now - cachedBroadcasts.fetchedAt < BROADCASTS_TTL_MS) {
+    return cachedBroadcasts.data;
+  }
+  try {
+    const res = await fetch(BROADCASTS_URL, { headers, cache: "no-store" });
+    if (res.ok) {
+      const json = (await res.json()) as { data?: RawNpoBroadcast[] };
+      const data = json.data || [];
+      cachedBroadcasts = { data, fetchedAt: now };
+      return data;
+    }
+  } catch {
+    // Fall back to stale cache if available
+  }
+  return cachedBroadcasts?.data || [];
+}
+
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const isFresh = url.searchParams.get("fresh") === "1";
@@ -116,9 +212,9 @@ export async function GET(request: Request) {
       "Cache-Control": "no-cache",
     };
 
-    const [tracksRes, broadcastsRes] = await Promise.all([
+    const [tracksRes, rawBroadcasts] = await Promise.all([
       fetch(TRACKS_URL, { headers, cache: "no-store" }),
-      fetch(BROADCASTS_URL, { headers, cache: "no-store" }),
+      fetchBroadcastsCached(headers),
     ]);
 
     if (!tracksRes.ok) {
@@ -126,16 +222,16 @@ export async function GET(request: Request) {
     }
 
     const tracksJson = (await tracksRes.json()) as { data?: RawNpoTrack[] };
-    const broadcastsJson = broadcastsRes.ok
-      ? ((await broadcastsRes.json()) as { data?: RawNpoBroadcast[] })
-      : { data: [] };
-
-    const parsedTracks = (tracksJson.data || []).map(parseNpoTrack);
+    const parsedTracks = deduplicateTracks((tracksJson.data || []).map(parseNpoTrack));
     const current = parsedTracks[0] || null;
     const history = parsedTracks.slice(1, 35);
-    const { current: broadcast, next: nextBroadcast } = pickBroadcasts(
-      broadcastsJson.data || []
-    );
+
+    // Enrich missing current track cover art via Spotify oEmbed if available
+    if (current && !current.imageUrl && current.spotifyUrl) {
+      current.imageUrl = await resolveSpotifyCover(current.spotifyUrl);
+    }
+
+    const { current: broadcast, next: nextBroadcast } = pickBroadcasts(rawBroadcasts);
 
     const serverNowMs = Date.now();
     const payload: LiveApiResponse = {
@@ -151,10 +247,9 @@ export async function GET(request: Request) {
 
     return NextResponse.json(payload, {
       headers: {
-        // Fresh transition checks bypass CDN completely; regular polls cache max 3s
         "Cache-Control": isFresh
           ? "no-store, no-cache, must-revalidate"
-          : "public, s-maxage=3, stale-while-revalidate=2",
+          : "public, s-maxage=2, stale-while-revalidate=2",
       },
     });
   } catch (err) {

@@ -86,7 +86,10 @@ export interface LiveTrackItem {
   startTime: string;
   endTime: string;
   imageUrl: string | null;
+  spotifyUrl?: string | null;
 }
+
+export type LiveSyncMode = "stream" | "fm";
 
 export interface LiveBroadcastInfo {
   title: string;

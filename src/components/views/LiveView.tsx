@@ -21,9 +21,20 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { LiveApiResponse, LiveTrackItem, Song, YearEntry } from "@/lib/types";
+import type {
+  LiveApiResponse,
+  LiveSyncMode,
+  LiveTrackItem,
+  Song,
+  YearEntry,
+} from "@/lib/types";
 import { getYearEntries } from "@/lib/analytics";
-import { formatClockHHMM } from "@/hooks/useLiveTop2000";
+import {
+  formatClockHHMM,
+  getTrackStableKey,
+  parseDutchTimeMs,
+  type BetweenTracksReason,
+} from "@/hooks/useLiveTop2000";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Sparkline } from "@/components/ui/Sparkline";
 import { ChartTooltip } from "@/components/ui/ChartTooltip";
@@ -34,11 +45,15 @@ interface LiveViewProps {
   countryNames: Record<string, string>;
   liveData: LiveApiResponse | null;
   liveLoading: boolean;
+  syncMode: LiveSyncMode;
+  onSetSyncMode: (mode: LiveSyncMode) => void;
+  streamOffsetSec: number;
   progressPct: number;
   elapsedSec: number;
   totalSec: number;
   remainingSec: number;
   isBetweenTracks: boolean;
+  betweenReason: BetweenTracksReason;
   justChanged: boolean;
   onRefresh: () => void;
   audioState: "idle" | "loading" | "playing" | "error";
@@ -52,6 +67,26 @@ interface LiveViewProps {
 }
 
 const SHORT_TERM_COUNT = 8;
+const DEFAULT_TRACK_STEP_MS = 250_000; // ~4m10s average track + transition
+const HOUR_NEWS_GAP_MS = 420_000; // ~7m NOS Journaal & commercials at :57-:04
+
+function normalizeForMatch(s: string): string {
+  return s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\b(en|and)\b/g, "&")
+    .replace(/[^a-z0-9&]+/g, " ")
+    .trim();
+}
+
+function formatEpochDutchHHMM(epochMs: number): string {
+  const d = new Date(epochMs + 3_600_000); // CET (+01:00)
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
 
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -88,11 +123,15 @@ export function LiveView({
   countryNames,
   liveData,
   liveLoading,
+  syncMode,
+  onSetSyncMode,
+  streamOffsetSec,
   progressPct,
   elapsedSec,
   totalSec,
   remainingSec,
   isBetweenTracks,
+  betweenReason,
   justChanged,
   onRefresh,
   audioState,
@@ -123,14 +162,17 @@ export function LiveView({
     if (track.rank && byRank.has(track.rank)) {
       return byRank.get(track.rank)!;
     }
-    const tLow = track.title.toLowerCase();
-    const aLow = track.artist.toLowerCase();
+    const tNorm = normalizeForMatch(track.title);
+    const aNorm = normalizeForMatch(track.artist);
     return (
-      entries2026.find(
-        (e) =>
-          e.song.title.toLowerCase() === tLow &&
-          e.song.artist.toLowerCase().includes(aLow)
-      ) || null
+      entries2026.find((e) => {
+        const et = normalizeForMatch(e.song.title);
+        const ea = normalizeForMatch(e.song.artist);
+        return (
+          et === tNorm &&
+          (ea === aNorm || ea.includes(aNorm) || aNorm.includes(ea))
+        );
+      }) || null
     );
   };
 
@@ -138,7 +180,7 @@ export function LiveView({
   const currentEntry = matchEntry(currentTrack);
   const currentRank = currentTrack?.rank ?? currentEntry?.rank ?? null;
 
-  // Short-term upcoming: next 8 songs counting down toward #1
+  // Short-term upcoming: next 8 songs counting down toward #1 with live minute-level ETA
   const shortTermUpcoming = useMemo(() => {
     if (!currentRank) return [];
     const list: YearEntry[] = [];
@@ -148,6 +190,34 @@ export function LiveView({
     }
     return list;
   }, [currentRank, byRank]);
+
+  const upcomingEtaByRank = useMemo(() => {
+    const map = new Map<number, string>();
+    const baseEndMs = currentTrack ? parseDutchTimeMs(currentTrack.endTime) : null;
+    if (!baseEndMs || shortTermUpcoming.length === 0) return map;
+
+    const offsetMs = syncMode === "stream" ? streamOffsetSec * 1000 : 0;
+    let cursorMs = baseEndMs + offsetMs;
+
+    for (let i = 0; i < shortTermUpcoming.length; i++) {
+      const item = shortTermUpcoming[i];
+      const prevHour = i === 0 ? currentEntry?.song.hour2026 : shortTermUpcoming[i - 1].song.hour2026;
+      const crossedHourBlock = prevHour && item.song.hour2026 && prevHour !== item.song.hour2026;
+
+      if (i > 0) {
+        cursorMs += DEFAULT_TRACK_STEP_MS;
+      } else {
+        cursorMs += 10_000; // brief DJ transition
+      }
+
+      if (crossedHourBlock) {
+        cursorMs += HOUR_NEWS_GAP_MS;
+      }
+
+      map.set(item.rank, formatEpochDutchHHMM(cursorMs));
+    }
+    return map;
+  }, [currentTrack, currentEntry, shortTermUpcoming, syncMode, streamOffsetSec]);
 
   const nextEntry = shortTermUpcoming[0] || null;
 
@@ -232,9 +302,7 @@ export function LiveView({
     setTimeout(() => setRefreshing(false), 600);
   };
 
-  const trackKey = currentTrack
-    ? `${currentTrack.rawTitle}-${currentTrack.startTime}`
-    : "empty";
+  const trackKey = getTrackStableKey(currentTrack) || "empty";
 
   return (
     <div className="space-y-8">
@@ -271,8 +339,38 @@ export function LiveView({
           </h1>
         </div>
 
-        {/* Audio stream + Refresh controls */}
+        {/* Audio stream + Sync mode + Refresh controls */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* Stream vs FM clock sync toggle */}
+          <div
+            className="inline-flex h-9 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] p-0.5 text-xs"
+            role="group"
+            aria-label="Klok-synchronisatie"
+          >
+            <button
+              onClick={() => onSetSyncMode("stream")}
+              title={`Synchroniseer met webstream (~${streamOffsetSec}s vertraging)`}
+              className={`h-full rounded-full px-3 font-medium transition ${
+                syncMode === "stream"
+                  ? "bg-[var(--text)] text-[var(--canvas)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              Stream
+            </button>
+            <button
+              onClick={() => onSetSyncMode("fm")}
+              title="Directe FM- en studioklok (0s vertraging)"
+              className={`h-full rounded-full px-3 font-medium transition ${
+                syncMode === "fm"
+                  ? "bg-[var(--text)] text-[var(--canvas)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text)]"
+              }`}
+            >
+              FM
+            </button>
+          </div>
+
           <button
             onClick={onTogglePlay}
             className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-xs font-medium transition ${
@@ -467,13 +565,15 @@ export function LiveView({
                       <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
                         <div className="animate-live-sweep absolute inset-y-0 w-1/3 rounded-full bg-[var(--accent)]" />
                       </div>
-                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                          Tussen twee nummers (studio / DJ) — ververst automatisch…
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
+                          {betweenReason === "news"
+                            ? "NOS Journaal & uurwissel — ververst automatisch…"
+                            : "Tussen twee nummers (studio / DJ) — ververst automatisch…"}
                         </span>
                         {nextEntry && (
-                          <span className="hidden truncate text-[var(--text-muted)] tabular-nums sm:inline">
+                          <span className="truncate text-[var(--text-muted)] tabular-nums">
                             Straks: #{nextEntry.rank} {nextEntry.song.title}
                           </span>
                         )}
@@ -560,8 +660,39 @@ export function LiveView({
                         dataKey="positie"
                         stroke="var(--accent)"
                         strokeWidth={2}
-                        dot={false}
-                        activeDot={{ r: 3.5, fill: "var(--accent)" }}
+                        dot={(props) => {
+                          const { cx, cy, index, value } = props;
+                          if (
+                            value == null ||
+                            typeof cx !== "number" ||
+                            typeof cy !== "number" ||
+                            typeof index !== "number"
+                          ) {
+                            return <g key={`empty-${index}`} />;
+                          }
+                          const prev = index > 0 ? currentChartData[index - 1]?.positie : null;
+                          const next =
+                            index < currentChartData.length - 1
+                              ? currentChartData[index + 1]?.positie
+                              : null;
+                          const isLatest = index === currentChartData.length - 1;
+                          const isIsolated = prev === null && next === null;
+                          if (!isLatest && !isIsolated) {
+                            return <g key={`none-${index}`} />;
+                          }
+                          return (
+                            <circle
+                              key={`dot-${index}`}
+                              cx={cx}
+                              cy={cy}
+                              r={isLatest ? 3.5 : 2.5}
+                              fill="var(--accent)"
+                              stroke="var(--surface)"
+                              strokeWidth={1.5}
+                            />
+                          );
+                        }}
+                        activeDot={{ r: 4, fill: "var(--accent)" }}
                         connectNulls={false}
                       />
                     </LineChart>
@@ -638,7 +769,11 @@ export function LiveView({
                         >
                           {e.song.artist}
                         </button>
-                        {e.song.hour2026 ? ` · ${e.song.hour2026.replace(" uur", "")}` : ""}
+                        {upcomingEtaByRank.has(e.rank)
+                          ? ` · ~${upcomingEtaByRank.get(e.rank)}`
+                          : e.song.hour2026
+                            ? ` · ${e.song.hour2026.replace(" uur", "")}`
+                            : ""}
                       </div>
                     </div>
                   </div>
