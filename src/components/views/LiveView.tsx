@@ -39,7 +39,6 @@ interface LiveViewProps {
   totalSec: number;
   remainingSec: number;
   isBetweenTracks: boolean;
-  secondsSinceUpdate: number | null;
   justChanged: boolean;
   onRefresh: () => void;
   audioState: "idle" | "loading" | "playing" | "error";
@@ -94,7 +93,6 @@ export function LiveView({
   totalSec,
   remainingSec,
   isBetweenTracks,
-  secondsSinceUpdate,
   justChanged,
   onRefresh,
   audioState,
@@ -343,22 +341,22 @@ export function LiveView({
         </div>
       </div>
 
-      {/* Countdown Progress Strip */}
+      {/* Slim Countdown Progress (integrated without an extra heavy box) */}
       {currentRank && (
-        <div className="surface-card rounded-2xl px-5 py-4">
+        <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-[var(--text)] tabular-nums">
-              Positie #{currentRank} van 2.000
+            <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+              Positie <strong className="font-semibold text-[var(--text)]">#{currentRank}</strong> van 2.000
             </span>
-            <span className="text-[var(--text-secondary)] tabular-nums">
+            <span className="text-[var(--text-muted)] tabular-nums">
               {listProgressPct}% gedraaid · nog{" "}
-              <strong className="font-semibold text-[var(--text)]">
+              <strong className="font-medium text-[var(--text-secondary)]">
                 {remainingCount.toLocaleString("nl-NL")}
               </strong>{" "}
               nummers tot #1
             </span>
           </div>
-          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
             <div
               className="h-full rounded-full bg-[var(--accent)] transition-all duration-700"
               style={{ width: `${listProgressPct}%` }}
@@ -538,7 +536,8 @@ export function LiveView({
                       <YAxis
                         reversed
                         domain={[1, 2000]}
-                        ticks={[1, 500, 1000, 1500, 2000]}
+                        ticks={[1, 500, 1000, 2000]}
+                        interval={0}
                         tickFormatter={(v) => `#${v}`}
                         tick={{ fontSize: 10, fill: "var(--text-muted)" }}
                         tickLine={false}

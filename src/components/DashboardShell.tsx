@@ -21,9 +21,9 @@ import { ArtistDrawer } from "@/components/ArtistDrawer";
 const TABS: { id: TabId; label: string; isLive?: boolean }[] = [
   { id: "live", label: "Nu Live", isLive: true },
   { id: "overzicht", label: "Overzicht" },
-  { id: "editie", label: "Lijst & Uitzending" },
+  { id: "editie", label: "De Lijst" },
   { id: "artiesten", label: "Artiesten" },
-  { id: "trends", label: "Trends & Koersen" },
+  { id: "trends", label: "Trends" },
   { id: "mutaties", label: "Mutaties" },
   { id: "dna", label: "DNA & Herkomst" },
 ];
@@ -329,8 +329,8 @@ export function DashboardShell() {
         </div>
 
         {/* Clean text navigation */}
-        <div className="mx-auto max-w-7xl overflow-x-auto px-5 sm:px-8">
-          <nav className="-mb-px flex gap-6" aria-label="Dashboard secties">
+        <div className="no-scrollbar mx-auto max-w-7xl overflow-x-auto overflow-y-hidden px-5 sm:px-8">
+          <nav className="flex gap-6" aria-label="Dashboard secties">
             {TABS.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -371,7 +371,6 @@ export function DashboardShell() {
             totalSec={live.totalSec}
             remainingSec={live.remainingSec}
             isBetweenTracks={live.isBetweenTracks}
-            secondsSinceUpdate={live.secondsSinceUpdate}
             justChanged={live.justChanged}
             onRefresh={() => live.refresh(true)}
             audioState={audioState}

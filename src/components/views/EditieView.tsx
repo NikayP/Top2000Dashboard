@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, ListOrdered, Radio, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import type { EntryStatus, Song } from "@/lib/types";
-import { getBroadcast2026, getYearEntries } from "@/lib/analytics";
+import { getYearEntries } from "@/lib/analytics";
 import { StatusBadge } from "../ui/StatusBadge";
 import { Sparkline } from "../ui/Sparkline";
 
@@ -27,9 +27,7 @@ export function EditieView({
   onSelectArtist,
 }: EditieViewProps) {
   const year = years[selectedYearIndex];
-  const is2026 = year === 2026;
 
-  const [mode, setMode] = useState<"lijst" | "uitzending">("lijst");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<EntryStatus | "all" | "evergreen">("all");
   const [decadeFilter, setDecadeFilter] = useState<string>("all");
@@ -69,121 +67,19 @@ export function EditieView({
   const safePage = Math.min(page, totalPages - 1);
   const pageItems = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
-  const broadcastDays = useMemo(() => {
-    if (!is2026) return [];
-    return getBroadcast2026(songs, selectedYearIndex);
-  }, [is2026, songs, selectedYearIndex]);
-
-  const [selectedDayIdx, setSelectedDayIdx] = useState(0);
-  const currentDay = broadcastDays[Math.min(selectedDayIdx, Math.max(0, broadcastDays.length - 1))];
-
   return (
     <div className="space-y-6">
-      {/* Header + Mode Switcher */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)] tabular-nums">
-            Lijst van {year}
-          </h1>
-          <p className="mt-1 text-sm text-[var(--text-secondary)] tabular-nums">
-            {filtered.length.toLocaleString("nl-NL")} van 2.000 nummers zichtbaar
-          </p>
-        </div>
-
-        {is2026 && (
-          <div className="inline-flex rounded-full border border-[var(--border)] bg-[var(--surface)] p-1">
-            <button
-              onClick={() => setMode("lijst")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                mode === "lijst"
-                  ? "bg-[var(--text)] text-[var(--canvas)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text)]"
-              }`}
-            >
-              <ListOrdered className="h-3.5 w-3.5" />
-              Ranglijst
-            </button>
-            <button
-              onClick={() => setMode("uitzending")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
-                mode === "uitzending"
-                  ? "bg-[var(--text)] text-[var(--canvas)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text)]"
-              }`}
-            >
-              <Radio className="h-3.5 w-3.5" />
-              Uitzendschema 2026
-            </button>
-          </div>
-        )}
+      {/* Header */}
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--text)] tabular-nums">
+          De Lijst van {year}
+        </h1>
+        <p className="mt-1 text-sm text-[var(--text-secondary)] tabular-nums">
+          {filtered.length.toLocaleString("nl-NL")} van 2.000 nummers zichtbaar
+        </p>
       </div>
 
-      {mode === "uitzending" && is2026 ? (
-        <div className="space-y-5">
-          {/* Day selector */}
-          <div className="flex flex-wrap gap-1.5">
-            {broadcastDays.map((d, idx) => (
-              <button
-                key={d.day}
-                onClick={() => setSelectedDayIdx(idx)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-medium tabular-nums transition ${
-                  idx === selectedDayIdx
-                    ? "bg-[var(--text)] text-[var(--canvas)]"
-                    : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)]"
-                }`}
-              >
-                {d.day.slice(8)} dec
-              </button>
-            ))}
-          </div>
-
-          {/* Hour blocks */}
-          {currentDay && (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {currentDay.hours.map((h) => (
-                <div key={h.hour} className="surface-card rounded-2xl p-5">
-                  <div className="mb-3 flex items-center justify-between border-b border-[var(--border)] pb-3">
-                    <div className="text-sm font-semibold text-[var(--text)] tabular-nums">
-                      {h.hour}
-                    </div>
-                    <div className="text-xs text-[var(--text-muted)] tabular-nums">
-                      {h.items.length} tracks · gem. {h.avgRelease} · {h.nlCount} NL
-                    </div>
-                  </div>
-                  <div className="divide-y divide-[var(--border)]">
-                    {h.items.map((item) => (
-                      <button
-                        key={item.song.id}
-                        onClick={() => onSelectSong(item.song)}
-                        className="-mx-2 flex w-[calc(100%+1rem)] items-center justify-between gap-3 rounded-xl px-2 py-2 text-left transition hover:bg-[var(--surface-subtle)]"
-                      >
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span className="w-11 shrink-0 text-xs font-semibold text-[var(--text-muted)] tabular-nums">
-                            #{item.rank}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-medium text-[var(--text)]">
-                              {item.song.title}
-                            </div>
-                            <div className="truncate text-xs text-[var(--text-secondary)]">
-                              {item.song.artist}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="shrink-0 text-xs text-[var(--text-muted)] tabular-nums">
-                          {item.song.releaseYear}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : (
-        <>
-          {/* Filter Bar */}
+      {/* Filter Bar */}
           <div className="surface-card flex flex-wrap items-center gap-2.5 rounded-2xl p-3">
             <div className="relative min-w-[200px] flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -352,8 +248,6 @@ export function EditieView({
               </div>
             </div>
           </div>
-        </>
-      )}
     </div>
   );
 }
