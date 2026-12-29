@@ -134,6 +134,7 @@ export function DnaView({
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
                 <XAxis
                   dataKey="year"
+                  ticks={[1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020]}
                   tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                   tickLine={false}
                   axisLine={false}
@@ -296,6 +297,10 @@ export function DnaView({
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
                 <XAxis
                   dataKey="year"
+                  type="number"
+                  domain={[1999, 2026]}
+                  ticks={[2000, 2005, 2010, 2015, 2020, 2025]}
+                  padding={{ left: 8, right: 8 }}
                   tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                   tickLine={false}
                   axisLine={false}
@@ -339,6 +344,10 @@ export function DnaView({
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
                 <XAxis
                   dataKey="year"
+                  type="number"
+                  domain={[1999, 2026]}
+                  ticks={[2000, 2005, 2010, 2015, 2020, 2025]}
+                  padding={{ left: 8, right: 8 }}
                   tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                   tickLine={false}
                   axisLine={false}

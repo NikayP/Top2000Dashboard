@@ -195,10 +195,14 @@ export function TrendsView({
 
         <div className="mt-5 h-72 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={chartData} margin={{ top: 8, right: 12, left: -8, bottom: 0 }}>
+            <LineChart data={chartData} margin={{ top: 12, right: 12, left: -8, bottom: 2 }}>
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
               <XAxis
                 dataKey="year"
+                type="number"
+                domain={[1999, 2026]}
+                ticks={[2000, 2005, 2010, 2015, 2020, 2025]}
+                padding={{ left: 8, right: 8 }}
                 tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                 tickLine={false}
                 axisLine={false}
@@ -207,6 +211,7 @@ export function TrendsView({
                 reversed
                 domain={[1, 2000]}
                 ticks={[1, 250, 500, 1000, 1500, 2000]}
+                interval={0}
                 tickFormatter={(v) => `#${v}`}
                 tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                 tickLine={false}

@@ -529,6 +529,10 @@ export function LiveView({
                       />
                       <XAxis
                         dataKey="year"
+                        type="number"
+                        domain={[1999, 2026]}
+                        ticks={[2000, 2005, 2010, 2015, 2020, 2025]}
+                        padding={{ left: 6, right: 6 }}
                         tick={{ fontSize: 10, fill: "var(--text-muted)" }}
                         tickLine={false}
                         axisLine={false}

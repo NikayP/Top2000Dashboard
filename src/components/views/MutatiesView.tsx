@@ -163,6 +163,7 @@ export function MutatiesView({
               <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
               <XAxis
                 dataKey="year"
+                ticks={[2000, 2005, 2010, 2015, 2020, 2025]}
                 tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                 tickLine={false}
                 axisLine={false}
