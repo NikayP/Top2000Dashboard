@@ -221,8 +221,7 @@ export function DashboardShell() {
               onClick={() => setActiveTab("live")}
               className="flex items-baseline gap-2.5 text-left"
             >
-              <span className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text)]">
-                <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+              <span className="text-[15px] font-semibold tracking-tight text-[var(--text)]">
                 Top 2000
               </span>
               <span className="hidden text-xs font-medium text-[var(--text-muted)] sm:inline">
@@ -342,7 +341,7 @@ export function DashboardShell() {
                       : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
                   }`}
                 >
-                  {tab.isLive && (
+                  {tab.isLive && !active && (
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
                   )}
                   {tab.label}
