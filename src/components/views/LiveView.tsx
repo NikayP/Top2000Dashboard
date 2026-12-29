@@ -273,16 +273,8 @@ export function LiveView({
           </h1>
         </div>
 
-        {/* Audio stream + Live freshness + Refresh controls */}
+        {/* Audio stream + Refresh controls */}
         <div className="flex flex-wrap items-center gap-2">
-          {secondsSinceUpdate !== null && (
-            <span className="hidden text-[11px] text-[var(--text-muted)] tabular-nums sm:inline">
-              {secondsSinceUpdate <= 2
-                ? "Zojuist bijgewerkt"
-                : `${secondsSinceUpdate}s geleden`}
-            </span>
-          )}
-
           <button
             onClick={onTogglePlay}
             className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-xs font-medium transition ${
