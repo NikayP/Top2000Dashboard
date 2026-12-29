@@ -46,10 +46,28 @@ interface LiveViewProps {
   onSelectArtist: (artist: string) => void;
 }
 
+const SHORT_TERM_COUNT = 8;
+
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function formatDayLabel(day: string): string {
+  const m = day.match(/\d{4}-(\d{2})-(\d{2})/);
+  if (!m) return day;
+  const d = Number(m[2]);
+  const weekdayMap: Record<number, string> = {
+    25: "Vr 25 dec",
+    26: "Za 26 dec",
+    27: "Zo 27 dec",
+    28: "Ma 28 dec",
+    29: "Di 29 dec",
+    30: "Wo 30 dec",
+    31: "Do 31 dec",
+  };
+  return weekdayMap[d] || `${d} dec`;
 }
 
 function formatDayShort(day: string | null): string {
@@ -77,9 +95,9 @@ export function LiveView({
   onSelectArtist,
 }: LiveViewProps) {
   const yearIndex2026 = years.length - 1;
-  const [upcomingLimit, setUpcomingLimit] = useState<15 | 40>(15);
   const [lookupQuery, setLookupQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [selectedDay, setSelectedDay] = useState<string | null>(null);
 
   // Index 2026 entries by rank for instant O(1) lookup
   const { entries2026, byRank } = useMemo(() => {
@@ -89,7 +107,6 @@ export function LiveView({
     return { entries2026: list, byRank: map };
   }, [songs, yearIndex2026]);
 
-  // Match a live NPO track to our 2026 YearEntry
   const matchEntry = (track: LiveTrackItem | null): YearEntry | null => {
     if (!track) return null;
     if (track.rank && byRank.has(track.rank)) {
@@ -110,18 +127,64 @@ export function LiveView({
   const currentEntry = matchEntry(currentTrack);
   const currentRank = currentTrack?.rank ?? currentEntry?.rank ?? null;
 
-  // Upcoming songs: ranks lower than currentRank (counting down toward #1)
-  const upcomingEntries = useMemo(() => {
+  // Short-term upcoming: next 8 songs counting down toward #1
+  const shortTermUpcoming = useMemo(() => {
     if (!currentRank) return [];
     const list: YearEntry[] = [];
-    for (let r = currentRank - 1; r >= Math.max(1, currentRank - upcomingLimit); r--) {
+    for (let r = currentRank - 1; r >= Math.max(1, currentRank - SHORT_TERM_COUNT); r--) {
       const e = byRank.get(r);
       if (e) list.push(e);
     }
     return list;
-  }, [currentRank, upcomingLimit, byRank]);
+  }, [currentRank, byRank]);
 
-  // "Wanneer komt mijn nummer?" lookup results
+  // Short-term history: last 8 played songs (matches upcoming count so cards stay balanced)
+  const shortTermHistory = useMemo(
+    () => (liveData?.history || []).slice(0, SHORT_TERM_COUNT),
+    [liveData?.history]
+  );
+
+  // Full remaining schedule grouped by Day -> Hour (all remaining songs down to #1)
+  const upcomingSchedule = useMemo(() => {
+    const maxRank = currentRank ? currentRank - 1 : 2000;
+    const dayMap = new Map<string, Map<string, YearEntry[]>>();
+
+    for (let r = maxRank; r >= 1; r--) {
+      const e = byRank.get(r);
+      if (!e || !e.song.day2026 || !e.song.hour2026) continue;
+      if (!dayMap.has(e.song.day2026)) dayMap.set(e.song.day2026, new Map());
+      const hourMap = dayMap.get(e.song.day2026)!;
+      if (!hourMap.has(e.song.hour2026)) hourMap.set(e.song.hour2026, []);
+      hourMap.get(e.song.hour2026)!.push(e);
+    }
+
+    return Array.from(dayMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, hourMap]) => {
+        const hours = Array.from(hourMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([hour, items]) => ({
+            hour,
+            items: items.sort((a, b) => b.rank - a.rank), // countdown order
+          }));
+        const count = hours.reduce((acc, h) => acc + h.items.length, 0);
+        const firstRank = hours[0]?.items[0]?.rank ?? 0;
+        const lastHour = hours[hours.length - 1];
+        const lastRank = lastHour?.items[lastHour.items.length - 1]?.rank ?? 0;
+        return { day, hours, count, firstRank, lastRank };
+      });
+  }, [currentRank, byRank]);
+
+  const activeDayObj = useMemo(() => {
+    if (upcomingSchedule.length === 0) return null;
+    if (selectedDay) {
+      const found = upcomingSchedule.find((d) => d.day === selectedDay);
+      if (found) return found;
+    }
+    return upcomingSchedule[0];
+  }, [upcomingSchedule, selectedDay]);
+
+  // "Wanneer komt mijn nummer?" lookup across the full 2026 list
   const lookupResults = useMemo(() => {
     const q = lookupQuery.trim().toLowerCase();
     if (!q) return [];
@@ -136,7 +199,7 @@ export function LiveView({
           e.song.artist.toLowerCase().includes(q)
         );
       })
-      .slice(0, 6);
+      .slice(0, 8);
   }, [lookupQuery, entries2026]);
 
   const currentChartData = useMemo(() => {
@@ -276,7 +339,6 @@ export function LiveView({
             {/* Left: Artwork + Track Info + Progress */}
             <div className="flex flex-col justify-between gap-5 lg:col-span-7">
               <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
-                {/* Artwork */}
                 <div className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] sm:h-32 sm:w-32">
                   {currentTrack.imageUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
@@ -293,7 +355,6 @@ export function LiveView({
                   )}
                 </div>
 
-                {/* Details */}
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     {currentRank && (
@@ -346,7 +407,6 @@ export function LiveView({
                 </div>
               </div>
 
-              {/* Live track progress bar */}
               {totalSec > 0 && (
                 <div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
@@ -433,138 +493,60 @@ export function LiveView({
         </section>
       ) : (
         <div className="surface-card rounded-2xl p-6 text-center text-sm text-[var(--text-secondary)]">
-          De live feed van NPO Radio 2 is op dit moment even niet bereikbaar. Klik rechtsboven op verversen of bekijk het volledige 2026-uitzendschema onder <strong>Lijst &amp; Uitzending</strong>.
+          De live feed van NPO Radio 2 is op dit moment even niet bereikbaar. Klik rechtsboven op verversen of bekijk hieronder het uitzendschema van 2026.
         </div>
       )}
 
-      {/* "Wanneer komt mijn nummer?" instant lookup */}
-      <section className="surface-card rounded-2xl p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--text)]">
-              Wanneer komt mijn nummer?
-            </h2>
-            <p className="text-xs text-[var(--text-muted)]">
-              Zoek een nummer, artiest of positie in 2026 en zie direct of het al geweest is of nog komt.
-            </p>
-          </div>
-          <div className="relative w-full sm:w-80">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              value={lookupQuery}
-              onChange={(e) => setLookupQuery(e.target.value)}
-              placeholder="Bijv. Bohemian Rhapsody, Queen of 100…"
-              className="w-full rounded-full bg-[var(--surface-subtle)] py-2 pl-9 pr-4 text-xs text-[var(--text)] placeholder-[var(--text-muted)] outline-none focus:ring-1 focus:ring-[var(--border-strong)]"
-            />
-          </div>
-        </div>
-
-        {lookupResults.length > 0 && (
-          <div className="mt-4 divide-y divide-[var(--border)] border-t border-[var(--border)] pt-2">
-            {lookupResults.map((e) => {
-              const isNow = currentRank !== null && e.rank === currentRank;
-              const isPast = currentRank !== null && e.rank > currentRank;
-              const songsAway = currentRank !== null && e.rank < currentRank ? currentRank - e.rank : null;
-              return (
-                <div
-                  key={e.song.id}
-                  onClick={() => onSelectSong(e.song)}
-                  className="-mx-2 flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-xl px-2 py-2.5 transition hover:bg-[var(--surface-subtle)]"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="w-12 shrink-0 text-sm font-semibold text-[var(--text)] tabular-nums">
-                      #{e.rank}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-[var(--text)]">
-                        {e.song.title}
-                      </div>
-                      <div className="truncate text-xs text-[var(--text-secondary)]">
-                        {e.song.artist}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2.5 text-xs tabular-nums">
-                    {isNow ? (
-                      <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-medium text-[var(--accent)]">
-                        Nu op de radio
-                      </span>
-                    ) : isPast ? (
-                      <span className="rounded-full bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[var(--text-muted)]">
-                        Al gedraaid · {formatDayShort(e.song.day2026)} {e.song.hour2026?.replace(" uur", "")}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                        <Clock className="h-3 w-3" />
-                        {songsAway !== null ? `Over ${songsAway} nummers · ` : ""}
-                        {formatDayShort(e.song.day2026)} {e.song.hour2026?.replace(" uur", "")}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Two Columns: Upcoming vs. Recently Played */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Upcoming */}
+      {/* Short-Term: Next 8 vs. Last 8 (balanced height, zero empty space) */}
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        {/* Next up (short term) */}
         <section className="surface-card rounded-2xl p-6">
-          <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="mb-4 flex items-baseline justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold tracking-tight text-[var(--text)]">
-                Straks op de radio
+                Hierna op de radio
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-                Komende nummers op volgorde van aftellen
+                De eerstvolgende {shortTermUpcoming.length} nummers
               </p>
             </div>
-            <div className="inline-flex rounded-full border border-[var(--border)] bg-[var(--canvas)] p-0.5 text-xs">
-              <button
-                onClick={() => setUpcomingLimit(15)}
-                className={`rounded-full px-2.5 py-0.5 font-medium tabular-nums transition ${
-                  upcomingLimit === 15
-                    ? "bg-[var(--surface)] text-[var(--text)] shadow-xs"
-                    : "text-[var(--text-muted)]"
-                }`}
-              >
-                15
-              </button>
-              <button
-                onClick={() => setUpcomingLimit(40)}
-                className={`rounded-full px-2.5 py-0.5 font-medium tabular-nums transition ${
-                  upcomingLimit === 40
-                    ? "bg-[var(--surface)] text-[var(--text)] shadow-xs"
-                    : "text-[var(--text-muted)]"
-                }`}
-              >
-                40
-              </button>
-            </div>
+            {shortTermUpcoming[0]?.song.hour2026 && (
+              <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                {shortTermUpcoming[0].song.hour2026.replace(" uur", "")}
+              </span>
+            )}
           </div>
 
-          {upcomingEntries.length === 0 ? (
-            <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+          {shortTermUpcoming.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--text-muted)]">
               Geen komende nummers beschikbaar.
             </p>
           ) : (
             <div className="divide-y divide-[var(--border)]">
-              {upcomingEntries.map((e) => (
+              {shortTermUpcoming.map((e, idx) => (
                 <div
                   key={e.song.id}
                   onClick={() => onSelectSong(e.song)}
                   className="group -mx-2 flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-2.5 transition hover:bg-[var(--surface-subtle)]"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <span className="w-11 shrink-0 text-sm font-semibold text-[var(--text-muted)] tabular-nums">
+                    <span
+                      className={`w-11 shrink-0 text-sm font-semibold tabular-nums ${
+                        idx === 0 ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+                      }`}
+                    >
                       #{e.rank}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-[var(--text)]">
-                        {e.song.title}
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-[var(--text)]">
+                          {e.song.title}
+                        </span>
+                        {idx === 0 && (
+                          <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                            Volgende
+                          </span>
+                        )}
                       </div>
                       <div className="truncate text-xs text-[var(--text-secondary)] tabular-nums">
                         <button
@@ -596,24 +578,31 @@ export function LiveView({
           )}
         </section>
 
-        {/* Recently Played */}
+        {/* Recently played (exact same count: 8) */}
         <section className="surface-card rounded-2xl p-6">
-          <div className="mb-4">
-            <h2 className="text-base font-semibold tracking-tight text-[var(--text)]">
-              Net gedraaid
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              Live historie direct van NPO Radio 2
-            </p>
+          <div className="mb-4 flex items-baseline justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-[var(--text)]">
+                Net gedraaid
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Laatste {shortTermHistory.length} nummers live van NPO Radio 2
+              </p>
+            </div>
+            {shortTermHistory[0] && (
+              <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                laatste om {formatClockHHMM(shortTermHistory[0].startTime)}
+              </span>
+            )}
           </div>
 
-          {!liveData?.history || liveData.history.length === 0 ? (
-            <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+          {shortTermHistory.length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--text-muted)]">
               Nog geen recente nummers geladen.
             </p>
           ) : (
             <div className="divide-y divide-[var(--border)]">
-              {liveData.history.slice(0, 20).map((item, idx) => {
+              {shortTermHistory.map((item, idx) => {
                 const entry = matchEntry(item);
                 const clock = formatClockHHMM(item.startTime);
                 return (
@@ -641,13 +630,18 @@ export function LiveView({
                       </div>
                     </div>
                     {entry && (
-                      <div className="flex w-16 shrink-0 justify-end">
-                        <StatusBadge
-                          status={entry.status}
-                          delta={entry.delta}
-                          yearsAbsent={entry.yearsAbsent}
-                        />
-                      </div>
+                      <>
+                        <div className="hidden sm:block">
+                          <Sparkline ranks={entry.song.ranks} width={64} height={20} scale="log" />
+                        </div>
+                        <div className="flex w-16 shrink-0 justify-end">
+                          <StatusBadge
+                            status={entry.status}
+                            delta={entry.delta}
+                            yearsAbsent={entry.yearsAbsent}
+                          />
+                        </div>
+                      </>
                     )}
                   </div>
                 );
@@ -656,6 +650,173 @@ export function LiveView({
           )}
         </section>
       </div>
+
+      {/* Full Upcoming Schedule (all remaining hours down to #1) + Instant Lookup */}
+      <section className="space-y-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 className="text-xl font-semibold tracking-tight text-[var(--text)]">
+              Wat er nog gaat komen
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)] tabular-nums">
+              {currentRank
+                ? `Volledig uitzendschema van #${currentRank - 1} tot en met #1 op oudjaarsavond`
+                : "Volledig uitzendschema van de Top 2000 2026"}
+            </p>
+          </div>
+
+          {/* Search any song in 2026 */}
+          <div className="relative w-full sm:w-80">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              value={lookupQuery}
+              onChange={(e) => setLookupQuery(e.target.value)}
+              placeholder="Wanneer komt… (titel, artiest of #positie)"
+              className="w-full rounded-full border border-[var(--border)] bg-[var(--surface)] py-2 pl-9 pr-4 text-xs text-[var(--text)] placeholder-[var(--text-muted)] outline-none transition focus:border-[var(--border-strong)]"
+            />
+          </div>
+        </div>
+
+        {/* Instant lookup results if typing */}
+        {lookupResults.length > 0 && (
+          <div className="surface-card rounded-2xl p-4">
+            <div className="mb-2 px-2 text-xs font-medium text-[var(--text-muted)]">
+              Zoekresultaten in 2026 ({lookupResults.length})
+            </div>
+            <div className="divide-y divide-[var(--border)]">
+              {lookupResults.map((e) => {
+                const isNow = currentRank !== null && e.rank === currentRank;
+                const isPast = currentRank !== null && e.rank > currentRank;
+                const songsAway =
+                  currentRank !== null && e.rank < currentRank ? currentRank - e.rank : null;
+                return (
+                  <div
+                    key={e.song.id}
+                    onClick={() => onSelectSong(e.song)}
+                    className="flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-xl px-2 py-2.5 transition hover:bg-[var(--surface-subtle)]"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="w-12 shrink-0 text-sm font-semibold text-[var(--text)] tabular-nums">
+                        #{e.rank}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium text-[var(--text)]">
+                          {e.song.title}
+                        </div>
+                        <div className="truncate text-xs text-[var(--text-secondary)]">
+                          {e.song.artist}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                      {isNow ? (
+                        <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-medium text-[var(--accent)]">
+                          Nu op de radio
+                        </span>
+                      ) : isPast ? (
+                        <span className="rounded-full bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[var(--text-muted)]">
+                          Al gedraaid · {formatDayShort(e.song.day2026)}{" "}
+                          {e.song.hour2026?.replace(" uur", "")}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                          <Clock className="h-3 w-3" />
+                          {songsAway !== null ? `Over ${songsAway} nummers · ` : ""}
+                          {formatDayShort(e.song.day2026)}{" "}
+                          {e.song.hour2026?.replace(" uur", "")}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Day selector pills */}
+        {upcomingSchedule.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {upcomingSchedule.map((d, idx) => {
+              const active = activeDayObj?.day === d.day;
+              return (
+                <button
+                  key={d.day}
+                  onClick={() => setSelectedDay(d.day)}
+                  className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium tabular-nums transition ${
+                    active
+                      ? "bg-[var(--text)] text-[var(--canvas)]"
+                      : "border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                  }`}
+                >
+                  <span>
+                    {formatDayLabel(d.day)}
+                    {idx === 0 ? " (vandaag)" : ""}
+                  </span>
+                  <span
+                    className={
+                      active ? "opacity-75" : "text-[var(--text-muted)]"
+                    }
+                  >
+                    #{d.firstRank}–#{d.lastRank}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Hour-by-hour grid for selected remaining day */}
+        {activeDayObj && (
+          <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+            {activeDayObj.hours.map((h) => {
+              const firstR = h.items[0]?.rank;
+              const lastR = h.items[h.items.length - 1]?.rank;
+              return (
+                <div key={h.hour} className="surface-card rounded-2xl p-5">
+                  <div className="mb-3 flex items-center justify-between border-b border-[var(--border)] pb-3">
+                    <span className="text-sm font-semibold text-[var(--text)] tabular-nums">
+                      {h.hour.replace(" uur", "")}
+                    </span>
+                    <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                      #{firstR} → #{lastR} · {h.items.length} nummers
+                    </span>
+                  </div>
+                  <div className="divide-y divide-[var(--border)]">
+                    {h.items.map((e) => (
+                      <div
+                        key={e.song.id}
+                        onClick={() => onSelectSong(e.song)}
+                        className="-mx-2 flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-2 transition hover:bg-[var(--surface-subtle)]"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span className="w-11 shrink-0 text-xs font-semibold text-[var(--text-muted)] tabular-nums">
+                            #{e.rank}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-medium text-[var(--text)]">
+                              {e.song.title}
+                            </div>
+                            <div className="truncate text-xs text-[var(--text-secondary)] tabular-nums">
+                              {e.song.artist} · {e.song.releaseYear}
+                            </div>
+                          </div>
+                        </div>
+                        <StatusBadge
+                          status={e.status}
+                          delta={e.delta}
+                          yearsAbsent={e.yearsAbsent}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
