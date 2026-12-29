@@ -22,6 +22,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="nl" suppressHydrationWarning className={geist.variable}>
+      <head>
+        <link rel="preconnect" href="https://icecast.omroep.nl" crossOrigin="anonymous" />
+      </head>
       <body className="min-h-screen font-sans antialiased selection:bg-rose-500/20 selection:text-rose-700 dark:selection:text-rose-300">
         <ThemeProvider>{children}</ThemeProvider>
       </body>

@@ -1,0 +1,661 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import {
+  ArrowRight,
+  Clock,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  Search,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import type { LiveApiResponse, LiveTrackItem, Song, YearEntry } from "@/lib/types";
+import { getYearEntries } from "@/lib/analytics";
+import { formatClockHHMM } from "@/hooks/useLiveTop2000";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { Sparkline } from "@/components/ui/Sparkline";
+import { ChartTooltip } from "@/components/ui/ChartTooltip";
+
+interface LiveViewProps {
+  songs: Song[];
+  years: number[];
+  countryNames: Record<string, string>;
+  liveData: LiveApiResponse | null;
+  liveLoading: boolean;
+  progressPct: number;
+  elapsedSec: number;
+  totalSec: number;
+  onRefresh: () => void;
+  audioState: "idle" | "loading" | "playing" | "error";
+  isMuted: boolean;
+  onTogglePlay: () => void;
+  onToggleMute: () => void;
+  onSelectSong: (song: Song) => void;
+  onSelectArtist: (artist: string) => void;
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function formatDayShort(day: string | null): string {
+  if (!day) return "";
+  const m = day.match(/\d{4}-(\d{2})-(\d{2})/);
+  if (!m) return day;
+  return `${Number(m[2])} dec`;
+}
+
+export function LiveView({
+  songs,
+  years,
+  countryNames,
+  liveData,
+  liveLoading,
+  progressPct,
+  elapsedSec,
+  totalSec,
+  onRefresh,
+  audioState,
+  isMuted,
+  onTogglePlay,
+  onToggleMute,
+  onSelectSong,
+  onSelectArtist,
+}: LiveViewProps) {
+  const yearIndex2026 = years.length - 1;
+  const [upcomingLimit, setUpcomingLimit] = useState<15 | 40>(15);
+  const [lookupQuery, setLookupQuery] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Index 2026 entries by rank for instant O(1) lookup
+  const { entries2026, byRank } = useMemo(() => {
+    const list = getYearEntries(songs, yearIndex2026);
+    const map = new Map<number, YearEntry>();
+    for (const e of list) map.set(e.rank, e);
+    return { entries2026: list, byRank: map };
+  }, [songs, yearIndex2026]);
+
+  // Match a live NPO track to our 2026 YearEntry
+  const matchEntry = (track: LiveTrackItem | null): YearEntry | null => {
+    if (!track) return null;
+    if (track.rank && byRank.has(track.rank)) {
+      return byRank.get(track.rank)!;
+    }
+    const tLow = track.title.toLowerCase();
+    const aLow = track.artist.toLowerCase();
+    return (
+      entries2026.find(
+        (e) =>
+          e.song.title.toLowerCase() === tLow &&
+          e.song.artist.toLowerCase().includes(aLow)
+      ) || null
+    );
+  };
+
+  const currentTrack = liveData?.current || null;
+  const currentEntry = matchEntry(currentTrack);
+  const currentRank = currentTrack?.rank ?? currentEntry?.rank ?? null;
+
+  // Upcoming songs: ranks lower than currentRank (counting down toward #1)
+  const upcomingEntries = useMemo(() => {
+    if (!currentRank) return [];
+    const list: YearEntry[] = [];
+    for (let r = currentRank - 1; r >= Math.max(1, currentRank - upcomingLimit); r--) {
+      const e = byRank.get(r);
+      if (e) list.push(e);
+    }
+    return list;
+  }, [currentRank, upcomingLimit, byRank]);
+
+  // "Wanneer komt mijn nummer?" lookup results
+  const lookupResults = useMemo(() => {
+    const q = lookupQuery.trim().toLowerCase();
+    if (!q) return [];
+    const qRank = Number(q.replace(/^#/, ""));
+    return entries2026
+      .filter((e) => {
+        if (!Number.isNaN(qRank) && qRank >= 1 && qRank <= 2000 && e.rank === qRank) {
+          return true;
+        }
+        return (
+          e.song.title.toLowerCase().includes(q) ||
+          e.song.artist.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 6);
+  }, [lookupQuery, entries2026]);
+
+  const currentChartData = useMemo(() => {
+    if (!currentEntry) return [];
+    return years.map((y, idx) => ({
+      year: y,
+      positie: currentEntry.song.ranks[idx],
+    }));
+  }, [currentEntry, years]);
+
+  const playedCount = currentRank ? 2000 - currentRank + 1 : 0;
+  const listProgressPct = currentRank ? ((playedCount / 2000) * 100).toFixed(1) : "0.0";
+  const remainingCount = currentRank ? currentRank - 1 : 0;
+
+  const handleManualRefresh = () => {
+    setRefreshing(true);
+    onRefresh();
+    setTimeout(() => setRefreshing(false), 600);
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Top Bar: Live status, DJ & Audio stream */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <div className="inline-flex items-center gap-2 text-xs font-medium text-[var(--accent)]">
+            <span className="relative flex h-2 w-2">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--accent)] opacity-75" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--accent)]" />
+            </span>
+            Nu live op NPO Radio 2
+            {liveData?.broadcast?.presenters && (
+              <span className="text-[var(--text-secondary)]">
+                · {liveData.broadcast.presenters}
+                {liveData.broadcast.startTime && liveData.broadcast.endTime
+                  ? ` (${formatClockHHMM(liveData.broadcast.startTime)}–${formatClockHHMM(
+                      liveData.broadcast.endTime
+                    )})`
+                  : ""}
+              </span>
+            )}
+          </div>
+          <h1 className="mt-1 text-3xl font-semibold tracking-tight text-[var(--text)]">
+            Top 2000 Live 2026
+          </h1>
+        </div>
+
+        {/* Audio stream + Refresh controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={onTogglePlay}
+            className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-xs font-medium transition ${
+              audioState === "playing"
+                ? "bg-[var(--accent)] text-white shadow-xs"
+                : "border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-subtle)]"
+            }`}
+          >
+            {audioState === "playing" ? (
+              <>
+                <Pause className="h-3.5 w-3.5 fill-current" />
+                Live radio pauzeren
+              </>
+            ) : audioState === "loading" ? (
+              <>
+                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
+                Verbinden…
+              </>
+            ) : audioState === "error" ? (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Opnieuw proberen
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Luister live mee
+              </>
+            )}
+          </button>
+
+          {audioState === "playing" && (
+            <button
+              onClick={onToggleMute}
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:text-[var(--text)]"
+              aria-label={isMuted ? "Geluid aan" : "Geluid dempen"}
+            >
+              {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+          )}
+
+          <button
+            onClick={handleManualRefresh}
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+            aria-label="Ververs live feed"
+            title="Ververs live feed"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* Countdown Progress Strip */}
+      {currentRank && (
+        <div className="surface-card rounded-2xl px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-medium text-[var(--text)] tabular-nums">
+              Positie #{currentRank} van 2.000
+            </span>
+            <span className="text-[var(--text-secondary)] tabular-nums">
+              {listProgressPct}% gedraaid · nog{" "}
+              <strong className="font-semibold text-[var(--text)]">
+                {remainingCount.toLocaleString("nl-NL")}
+              </strong>{" "}
+              nummers tot #1
+            </span>
+          </div>
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+            <div
+              className="h-full rounded-full bg-[var(--accent)] transition-all duration-700"
+              style={{ width: `${listProgressPct}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Hero Now Playing Card */}
+      {liveLoading && !currentTrack ? (
+        <div className="surface-card flex h-56 items-center justify-center rounded-2xl">
+          <div className="flex items-center gap-2.5 text-xs text-[var(--text-muted)]">
+            <div className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
+            Live uitzending ophalen…
+          </div>
+        </div>
+      ) : currentTrack ? (
+        <section className="surface-card overflow-hidden rounded-2xl p-6">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left: Artwork + Track Info + Progress */}
+            <div className="flex flex-col justify-between gap-5 lg:col-span-7">
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
+                {/* Artwork */}
+                <div className="relative h-28 w-28 shrink-0 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface-subtle)] sm:h-32 sm:w-32">
+                  {currentTrack.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={currentTrack.imageUrl}
+                      alt={`${currentTrack.artist} - ${currentTrack.title}`}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]">
+                      <Radio className="h-8 w-8" />
+                    </div>
+                  )}
+                </div>
+
+                {/* Details */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {currentRank && (
+                      <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent)] tabular-nums">
+                        #{currentRank}
+                      </span>
+                    )}
+                    {currentEntry && (
+                      <StatusBadge
+                        status={currentEntry.status}
+                        delta={currentEntry.delta}
+                        yearsAbsent={currentEntry.yearsAbsent}
+                      />
+                    )}
+                    {currentEntry?.prevRank && (
+                      <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                        2025: #{currentEntry.prevRank}
+                      </span>
+                    )}
+                  </div>
+
+                  <h2 className="mt-2 truncate text-2xl font-semibold tracking-tight text-[var(--text)] sm:text-3xl">
+                    {currentEntry ? currentEntry.song.title : currentTrack.title}
+                  </h2>
+
+                  <button
+                    onClick={() =>
+                      onSelectArtist(
+                        currentEntry ? currentEntry.song.artist : currentTrack.artist
+                      )
+                    }
+                    className="mt-0.5 truncate text-base font-medium text-[var(--text-secondary)] transition hover:text-[var(--text)] hover:underline"
+                  >
+                    {currentEntry ? currentEntry.song.artist : currentTrack.artist}
+                  </button>
+
+                  {currentEntry && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)] tabular-nums">
+                      <span>{currentEntry.song.releaseYear}</span>
+                      <span>·</span>
+                      <span>
+                        {countryNames[currentEntry.song.country] || currentEntry.song.country}
+                      </span>
+                      <span>·</span>
+                      <span>{currentEntry.song.appearances}× in Top 2000</span>
+                      <span>·</span>
+                      <span>Piek #{currentEntry.song.bestRank}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Live track progress bar */}
+              {totalSec > 0 && (
+                <div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--text)] transition-all duration-1000 ease-linear"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                    <span>
+                      {formatClockHHMM(currentTrack.startTime)} · {formatDuration(elapsedSec)}
+                    </span>
+                    <span>
+                      {formatDuration(totalSec)} · {formatClockHHMM(currentTrack.endTime)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right: Mini 28-year trajectory chart */}
+            {currentEntry && (
+              <div className="flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--canvas)]/60 p-4 lg:col-span-5">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">
+                    Koersverloop 1999–2026
+                  </span>
+                  <button
+                    onClick={() => onSelectSong(currentEntry.song)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text)] transition hover:text-[var(--accent)]"
+                  >
+                    Alle stats
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="h-36 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={currentChartData}
+                      margin={{ top: 6, right: 6, left: -18, bottom: 0 }}
+                    >
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        vertical={false}
+                        stroke="var(--border)"
+                      />
+                      <XAxis
+                        dataKey="year"
+                        tick={{ fontSize: 10, fill: "var(--text-muted)" }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        reversed
+                        domain={[1, 2000]}
+                        ticks={[1, 500, 1000, 2000]}
+                        tickFormatter={(v) => `#${v}`}
+                        tick={{ fontSize: 10, fill: "var(--text-muted)" }}
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <Tooltip
+                        content={
+                          <ChartTooltip
+                            valueFormatter={(v) => [v ? `#${v}` : "Uit lijst", "Positie"]}
+                          />
+                        }
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="positie"
+                        stroke="var(--accent)"
+                        strokeWidth={2}
+                        dot={false}
+                        activeDot={{ r: 3.5, fill: "var(--accent)" }}
+                        connectNulls={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      ) : (
+        <div className="surface-card rounded-2xl p-6 text-center text-sm text-[var(--text-secondary)]">
+          De live feed van NPO Radio 2 is op dit moment even niet bereikbaar. Klik rechtsboven op verversen of bekijk het volledige 2026-uitzendschema onder <strong>Lijst &amp; Uitzending</strong>.
+        </div>
+      )}
+
+      {/* "Wanneer komt mijn nummer?" instant lookup */}
+      <section className="surface-card rounded-2xl p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text)]">
+              Wanneer komt mijn nummer?
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              Zoek een nummer, artiest of positie in 2026 en zie direct of het al geweest is of nog komt.
+            </p>
+          </div>
+          <div className="relative w-full sm:w-80">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              value={lookupQuery}
+              onChange={(e) => setLookupQuery(e.target.value)}
+              placeholder="Bijv. Bohemian Rhapsody, Queen of 100…"
+              className="w-full rounded-full bg-[var(--surface-subtle)] py-2 pl-9 pr-4 text-xs text-[var(--text)] placeholder-[var(--text-muted)] outline-none focus:ring-1 focus:ring-[var(--border-strong)]"
+            />
+          </div>
+        </div>
+
+        {lookupResults.length > 0 && (
+          <div className="mt-4 divide-y divide-[var(--border)] border-t border-[var(--border)] pt-2">
+            {lookupResults.map((e) => {
+              const isNow = currentRank !== null && e.rank === currentRank;
+              const isPast = currentRank !== null && e.rank > currentRank;
+              const songsAway = currentRank !== null && e.rank < currentRank ? currentRank - e.rank : null;
+              return (
+                <div
+                  key={e.song.id}
+                  onClick={() => onSelectSong(e.song)}
+                  className="-mx-2 flex cursor-pointer flex-wrap items-center justify-between gap-3 rounded-xl px-2 py-2.5 transition hover:bg-[var(--surface-subtle)]"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="w-12 shrink-0 text-sm font-semibold text-[var(--text)] tabular-nums">
+                      #{e.rank}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-medium text-[var(--text)]">
+                        {e.song.title}
+                      </div>
+                      <div className="truncate text-xs text-[var(--text-secondary)]">
+                        {e.song.artist}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 text-xs tabular-nums">
+                    {isNow ? (
+                      <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 font-medium text-[var(--accent)]">
+                        Nu op de radio
+                      </span>
+                    ) : isPast ? (
+                      <span className="rounded-full bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[var(--text-muted)]">
+                        Al gedraaid · {formatDayShort(e.song.day2026)} {e.song.hour2026?.replace(" uur", "")}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                        <Clock className="h-3 w-3" />
+                        {songsAway !== null ? `Over ${songsAway} nummers · ` : ""}
+                        {formatDayShort(e.song.day2026)} {e.song.hour2026?.replace(" uur", "")}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Two Columns: Upcoming vs. Recently Played */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Upcoming */}
+        <section className="surface-card rounded-2xl p-6">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-[var(--text)]">
+                Straks op de radio
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Komende nummers op volgorde van aftellen
+              </p>
+            </div>
+            <div className="inline-flex rounded-full border border-[var(--border)] bg-[var(--canvas)] p-0.5 text-xs">
+              <button
+                onClick={() => setUpcomingLimit(15)}
+                className={`rounded-full px-2.5 py-0.5 font-medium tabular-nums transition ${
+                  upcomingLimit === 15
+                    ? "bg-[var(--surface)] text-[var(--text)] shadow-xs"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                15
+              </button>
+              <button
+                onClick={() => setUpcomingLimit(40)}
+                className={`rounded-full px-2.5 py-0.5 font-medium tabular-nums transition ${
+                  upcomingLimit === 40
+                    ? "bg-[var(--surface)] text-[var(--text)] shadow-xs"
+                    : "text-[var(--text-muted)]"
+                }`}
+              >
+                40
+              </button>
+            </div>
+          </div>
+
+          {upcomingEntries.length === 0 ? (
+            <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+              Geen komende nummers beschikbaar.
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border)]">
+              {upcomingEntries.map((e) => (
+                <div
+                  key={e.song.id}
+                  onClick={() => onSelectSong(e.song)}
+                  className="group -mx-2 flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-2.5 transition hover:bg-[var(--surface-subtle)]"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span className="w-11 shrink-0 text-sm font-semibold text-[var(--text-muted)] tabular-nums">
+                      #{e.rank}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-[var(--text)]">
+                        {e.song.title}
+                      </div>
+                      <div className="truncate text-xs text-[var(--text-secondary)] tabular-nums">
+                        <button
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onSelectArtist(e.song.artist);
+                          }}
+                          className="hover:text-[var(--text)] hover:underline"
+                        >
+                          {e.song.artist}
+                        </button>
+                        {e.song.hour2026 ? ` · ${e.song.hour2026.replace(" uur", "")}` : ""}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="hidden sm:block">
+                    <Sparkline ranks={e.song.ranks} width={64} height={20} scale="log" />
+                  </div>
+                  <div className="flex w-16 shrink-0 justify-end">
+                    <StatusBadge
+                      status={e.status}
+                      delta={e.delta}
+                      yearsAbsent={e.yearsAbsent}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Recently Played */}
+        <section className="surface-card rounded-2xl p-6">
+          <div className="mb-4">
+            <h2 className="text-base font-semibold tracking-tight text-[var(--text)]">
+              Net gedraaid
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+              Live historie direct van NPO Radio 2
+            </p>
+          </div>
+
+          {!liveData?.history || liveData.history.length === 0 ? (
+            <p className="py-8 text-center text-xs text-[var(--text-muted)]">
+              Nog geen recente nummers geladen.
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--border)]">
+              {liveData.history.slice(0, 20).map((item, idx) => {
+                const entry = matchEntry(item);
+                const clock = formatClockHHMM(item.startTime);
+                return (
+                  <div
+                    key={`${item.startTime}-${idx}`}
+                    onClick={() => entry && onSelectSong(entry.song)}
+                    className={`group -mx-2 flex items-center justify-between gap-3 rounded-xl px-2 py-2.5 transition ${
+                      entry ? "cursor-pointer hover:bg-[var(--surface-subtle)]" : ""
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <span className="w-10 shrink-0 text-xs text-[var(--text-muted)] tabular-nums">
+                        {clock || "—"}
+                      </span>
+                      <span className="w-11 shrink-0 text-sm font-semibold text-[var(--text)] tabular-nums">
+                        {item.rank ? `#${item.rank}` : "—"}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium text-[var(--text)]">
+                          {entry ? entry.song.title : item.title}
+                        </div>
+                        <div className="truncate text-xs text-[var(--text-secondary)]">
+                          {entry ? entry.song.artist : item.artist}
+                        </div>
+                      </div>
+                    </div>
+                    {entry && (
+                      <div className="flex w-16 shrink-0 justify-end">
+                        <StatusBadge
+                          status={entry.status}
+                          delta={entry.delta}
+                          yearsAbsent={entry.yearsAbsent}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

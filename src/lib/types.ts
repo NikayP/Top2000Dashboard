@@ -76,4 +76,32 @@ export interface ArtistRow {
   songs: { song: Song; rank: number; delta: number | null; status: EntryStatus }[];
 }
 
-export type TabId = "overzicht" | "editie" | "artiesten" | "trends" | "mutaties" | "dna";
+export type TabId = "live" | "overzicht" | "editie" | "artiesten" | "trends" | "mutaties" | "dna";
+
+export interface LiveTrackItem {
+  rank: number | null;
+  title: string;
+  rawTitle: string;
+  artist: string;
+  startTime: string;
+  endTime: string;
+  imageUrl: string | null;
+}
+
+export interface LiveBroadcastInfo {
+  title: string;
+  presenters: string;
+  startTime: string;
+  endTime: string;
+  imageUrl: string | null;
+}
+
+export interface LiveApiResponse {
+  ok: boolean;
+  fetchedAt: string;
+  current: LiveTrackItem | null;
+  history: LiveTrackItem[];
+  broadcast: LiveBroadcastInfo | null;
+  streamUrl: string;
+  error?: string;
+}

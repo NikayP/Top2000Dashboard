@@ -5,6 +5,9 @@ import { useTheme } from "next-themes";
 import { ChevronLeft, ChevronRight, Moon, Search, Sun } from "lucide-react";
 import type { RawDataset, Song, TabId } from "@/lib/types";
 import { hydrateSongs } from "@/lib/analytics";
+import { useLiveTop2000 } from "@/hooks/useLiveTop2000";
+import { useInstantRadio } from "@/hooks/useInstantRadio";
+import { LiveView } from "@/components/views/LiveView";
 import { OverzichtView } from "@/components/views/OverzichtView";
 import { EditieView } from "@/components/views/EditieView";
 import { ArtiestenView } from "@/components/views/ArtiestenView";
@@ -15,7 +18,8 @@ import { SearchModal } from "@/components/SearchModal";
 import { SongDrawer } from "@/components/SongDrawer";
 import { ArtistDrawer } from "@/components/ArtistDrawer";
 
-const TABS: { id: TabId; label: string }[] = [
+const TABS: { id: TabId; label: string; isLive?: boolean }[] = [
+  { id: "live", label: "Nu Live", isLive: true },
   { id: "overzicht", label: "Overzicht" },
   { id: "editie", label: "Lijst & Uitzending" },
   { id: "artiesten", label: "Artiesten" },
@@ -31,7 +35,7 @@ export function DashboardShell() {
   const [dataset, setDataset] = useState<RawDataset | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<TabId>("overzicht");
+  const [activeTab, setActiveTab] = useState<TabId>("live");
   const [selectedYearIndex, setSelectedYearIndex] = useState<number>(27);
   const [includeCollabs, setIncludeCollabs] = useState<boolean>(true);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -39,6 +43,15 @@ export function DashboardShell() {
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [comparedIds, setComparedIds] = useState<number[]>([]);
+
+  // Live Top 2000 feed + instant MSE radio audio player
+  const live = useLiveTop2000();
+  const {
+    audioState,
+    isMuted,
+    togglePlay: handleTogglePlay,
+    toggleMute: handleToggleMute,
+  } = useInstantRadio(live.data?.streamUrl || "https://icecast.omroep.nl/radio2-bb-mp3");
 
   useEffect(() => {
     setMounted(true);
@@ -140,25 +153,42 @@ export function DashboardShell() {
 
   const { years, countryNames } = dataset.meta;
   const currentYear = years[selectedYearIndex];
+  const liveTrack = live.data?.current;
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--text)] transition-colors">
       {/* Minimalist Editorial Header */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--canvas)]/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3.5 sm:px-8">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-5 py-3.5 sm:px-8">
           {/* Clean typographic wordmark */}
-          <button
-            onClick={() => setActiveTab("overzicht")}
-            className="flex items-baseline gap-2.5 text-left"
-          >
-            <span className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text)]">
-              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
-              Top 2000
-            </span>
-            <span className="hidden text-xs font-medium text-[var(--text-muted)] sm:inline">
-              Archief 1999–2026
-            </span>
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setActiveTab("live")}
+              className="flex items-baseline gap-2.5 text-left"
+            >
+              <span className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text)]">
+                <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                Top 2000
+              </span>
+              <span className="hidden text-xs font-medium text-[var(--text-muted)] sm:inline">
+                Archief 1999–2026
+              </span>
+            </button>
+
+            {/* Compact Live Pill when browsing other tabs */}
+            {activeTab !== "live" && liveTrack && (
+              <button
+                onClick={() => setActiveTab("live")}
+                className="hidden items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)] lg:inline-flex"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                <span className="max-w-[200px] truncate tabular-nums">
+                  {liveTrack.rank ? `#${liveTrack.rank} ` : ""}
+                  {liveTrack.title}
+                </span>
+              </button>
+            )}
+          </div>
 
           {/* Controls */}
           <div className="flex items-center gap-2">
@@ -174,43 +204,45 @@ export function DashboardShell() {
               </span>
             </button>
 
-            {/* Year stepper */}
-            <div className="flex h-8 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-1">
-              <button
-                onClick={() => setSelectedYearIndex((i) => Math.max(0, i - 1))}
-                disabled={selectedYearIndex === 0}
-                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] disabled:opacity-30"
-                aria-label="Vorig jaar"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              <select
-                value={selectedYearIndex}
-                onChange={(e) => setSelectedYearIndex(Number(e.target.value))}
-                aria-label="Kies editie"
-                className="cursor-pointer bg-transparent px-1.5 text-xs font-semibold text-[var(--text)] tabular-nums focus:outline-none"
-              >
-                {years.map((y, idx) => (
-                  <option
-                    key={y}
-                    value={idx}
-                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  >
-                    {y}
-                  </option>
-                ))}
-              </select>
-              <button
-                onClick={() =>
-                  setSelectedYearIndex((i) => Math.min(years.length - 1, i + 1))
-                }
-                disabled={selectedYearIndex === years.length - 1}
-                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] disabled:opacity-30"
-                aria-label="Volgend jaar"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            {/* Year stepper (shown on archive tabs) */}
+            {activeTab !== "live" && (
+              <div className="flex h-8 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-1">
+                <button
+                  onClick={() => setSelectedYearIndex((i) => Math.max(0, i - 1))}
+                  disabled={selectedYearIndex === 0}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] disabled:opacity-30"
+                  aria-label="Vorig jaar"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <select
+                  value={selectedYearIndex}
+                  onChange={(e) => setSelectedYearIndex(Number(e.target.value))}
+                  aria-label="Kies editie"
+                  className="cursor-pointer bg-transparent px-1.5 text-xs font-semibold text-[var(--text)] tabular-nums focus:outline-none"
+                >
+                  {years.map((y, idx) => (
+                    <option
+                      key={y}
+                      value={idx}
+                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
+                      {y}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() =>
+                    setSelectedYearIndex((i) => Math.min(years.length - 1, i + 1))
+                  }
+                  disabled={selectedYearIndex === years.length - 1}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] disabled:opacity-30"
+                  aria-label="Volgend jaar"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Theme toggle */}
             <button
@@ -236,12 +268,15 @@ export function DashboardShell() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative shrink-0 py-2.5 text-[13px] font-medium transition-colors ${
+                  className={`relative flex shrink-0 items-center gap-1.5 py-2.5 text-[13px] font-medium transition-colors ${
                     active
                       ? "text-[var(--text)]"
                       : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
                   }`}
                 >
+                  {tab.isLive && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                  )}
                   {tab.label}
                   {active && (
                     <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[var(--accent)]" />
@@ -255,6 +290,26 @@ export function DashboardShell() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-7xl px-5 py-8 sm:px-8">
+        {activeTab === "live" && (
+          <LiveView
+            songs={songs}
+            years={years}
+            countryNames={countryNames}
+            liveData={live.data}
+            liveLoading={live.loading}
+            progressPct={live.progressPct}
+            elapsedSec={live.elapsedSec}
+            totalSec={live.totalSec}
+            onRefresh={live.refresh}
+            audioState={audioState}
+            isMuted={isMuted}
+            onTogglePlay={handleTogglePlay}
+            onToggleMute={handleToggleMute}
+            onSelectSong={setSelectedSong}
+            onSelectArtist={setSelectedArtist}
+          />
+        )}
+
         {activeTab === "overzicht" && (
           <OverzichtView
             songs={songs}
