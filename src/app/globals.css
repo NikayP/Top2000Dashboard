@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-geist), ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  --canvas: #f7f7f5;
+  --surface: #ffffff;
+  --surface-subtle: #f1f1ee;
+  --surface-hover: #eaeae6;
+  --border: rgba(17, 17, 19, 0.08);
+  --border-strong: rgba(17, 17, 19, 0.14);
+  --text: #111113;
+  --text-secondary: #52525b;
+  --text-muted: #787882;
+  --accent: #c81e3a;
+  --accent-soft: rgba(200, 30, 58, 0.09);
+  --card: #ffffff;
+}
+
+.dark {
+  --canvas: #0b0b0d;
+  --surface: #131316;
+  --surface-subtle: #19191e;
+  --surface-hover: #1f1f26;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text: #f4f4f6;
+  --text-secondary: #a1a1aa;
+  --text-muted: #767680;
+  --accent: #e54865;
+  --accent-soft: rgba(229, 72, 101, 0.12);
+  --card: #16161a;
+}
+
+html,
+body {
+  background-color: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Elevated card surface */
+.surface-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.dark .surface-card {
+  box-shadow: none;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}

@@ -1,0 +1,373 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useTheme } from "next-themes";
+import { ChevronLeft, ChevronRight, Moon, Search, Sun } from "lucide-react";
+import type { RawDataset, Song, TabId } from "@/lib/types";
+import { hydrateSongs } from "@/lib/analytics";
+import { OverzichtView } from "@/components/views/OverzichtView";
+import { EditieView } from "@/components/views/EditieView";
+import { ArtiestenView } from "@/components/views/ArtiestenView";
+import { TrendsView } from "@/components/views/TrendsView";
+import { MutatiesView } from "@/components/views/MutatiesView";
+import { DnaView } from "@/components/views/DnaView";
+import { SearchModal } from "@/components/SearchModal";
+import { SongDrawer } from "@/components/SongDrawer";
+import { ArtistDrawer } from "@/components/ArtistDrawer";
+
+const TABS: { id: TabId; label: string }[] = [
+  { id: "overzicht", label: "Overzicht" },
+  { id: "editie", label: "Lijst & Uitzending" },
+  { id: "artiesten", label: "Artiesten" },
+  { id: "trends", label: "Trends & Koersen" },
+  { id: "mutaties", label: "Mutaties" },
+  { id: "dna", label: "DNA & Herkomst" },
+];
+
+export function DashboardShell() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const [mounted, setMounted] = useState(false);
+
+  const [dataset, setDataset] = useState<RawDataset | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TabId>("overzicht");
+  const [selectedYearIndex, setSelectedYearIndex] = useState<number>(27);
+  const [includeCollabs, setIncludeCollabs] = useState<boolean>(true);
+  const [searchOpen, setSearchOpen] = useState<boolean>(false);
+
+  const [selectedSong, setSelectedSong] = useState<Song | null>(null);
+  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
+  const [comparedIds, setComparedIds] = useState<number[]>([]);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/data/top2000.json")
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<RawDataset>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setDataset(data);
+        setSelectedYearIndex(data.meta.years.length - 1);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Kon dataset niet laden");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const songs = useMemo(() => (dataset ? hydrateSongs(dataset) : []), [dataset]);
+
+  useEffect(() => {
+    if (songs.length === 0 || comparedIds.length > 0) return;
+    const defaults = [
+      songs.find((s) => s.title.toLowerCase() === "bohemian rhapsody"),
+      songs.find((s) => s.title.toLowerCase() === "roller coaster"),
+      songs.find((s) => s.title.toLowerCase() === "fix you"),
+      songs.find((s) => s.title.toLowerCase() === "piano man"),
+    ].filter((s): s is Song => Boolean(s));
+    if (defaults.length > 0) {
+      setComparedIds(defaults.map((s) => s.id));
+    }
+  }, [songs, comparedIds.length]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const comparedSongs = useMemo(() => {
+    const map = new Map(songs.map((s) => [s.id, s]));
+    return comparedIds.map((id) => map.get(id)).filter((s): s is Song => Boolean(s));
+  }, [songs, comparedIds]);
+
+  const handleToggleCompare = (song: Song) => {
+    setComparedIds((prev) => {
+      if (prev.includes(song.id)) return prev.filter((id) => id !== song.id);
+      if (prev.length >= 5) return prev;
+      return [...prev, song.id];
+    });
+  };
+
+  const handleCompareFromDrawer = (song: Song) => {
+    setComparedIds((prev) => {
+      if (prev.includes(song.id)) return prev;
+      if (prev.length >= 5) return [...prev.slice(1), song.id];
+      return [...prev, song.id];
+    });
+    setSelectedSong(null);
+    setActiveTab("trends");
+  };
+
+  if (error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-6">
+        <div className="surface-card max-w-md rounded-2xl p-6 text-center">
+          <p className="text-sm font-semibold text-[var(--text)]">
+            Fout bij laden van Top 2000 data
+          </p>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">{error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!dataset) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 p-6">
+        <div className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
+        <p className="text-xs font-medium text-[var(--text-muted)]">
+          Top 2000 archief laden…
+        </p>
+      </div>
+    );
+  }
+
+  const { years, countryNames } = dataset.meta;
+  const currentYear = years[selectedYearIndex];
+
+  return (
+    <div className="min-h-screen bg-[var(--canvas)] text-[var(--text)] transition-colors">
+      {/* Minimalist Editorial Header */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--canvas)]/85 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3.5 sm:px-8">
+          {/* Clean typographic wordmark */}
+          <button
+            onClick={() => setActiveTab("overzicht")}
+            className="flex items-baseline gap-2.5 text-left"
+          >
+            <span className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--text)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+              Top 2000
+            </span>
+            <span className="hidden text-xs font-medium text-[var(--text-muted)] sm:inline">
+              Archief 1999–2026
+            </span>
+          </button>
+
+          {/* Controls */}
+          <div className="flex items-center gap-2">
+            {/* Search button */}
+            <button
+              onClick={() => setSearchOpen(true)}
+              className="flex h-8 items-center gap-2.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+            >
+              <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+              <span className="hidden md:inline">Zoek nummer of artiest…</span>
+              <span className="hidden rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)] sm:inline">
+                Ctrl K
+              </span>
+            </button>
+
+            {/* Year stepper */}
+            <div className="flex h-8 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-1">
+              <button
+                onClick={() => setSelectedYearIndex((i) => Math.max(0, i - 1))}
+                disabled={selectedYearIndex === 0}
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] disabled:opacity-30"
+                aria-label="Vorig jaar"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <select
+                value={selectedYearIndex}
+                onChange={(e) => setSelectedYearIndex(Number(e.target.value))}
+                aria-label="Kies editie"
+                className="cursor-pointer bg-transparent px-1.5 text-xs font-semibold text-[var(--text)] tabular-nums focus:outline-none"
+              >
+                {years.map((y, idx) => (
+                  <option
+                    key={y}
+                    value={idx}
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
+                    {y}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() =>
+                  setSelectedYearIndex((i) => Math.min(years.length - 1, i + 1))
+                }
+                disabled={selectedYearIndex === years.length - 1}
+                className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-muted)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] disabled:opacity-30"
+                aria-label="Volgend jaar"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Theme toggle */}
+            <button
+              onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+              aria-label="Wissel licht/donker thema"
+            >
+              {mounted && resolvedTheme === "dark" ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Clean text navigation */}
+        <div className="mx-auto max-w-7xl overflow-x-auto px-5 sm:px-8">
+          <nav className="-mb-px flex gap-6" aria-label="Dashboard secties">
+            {TABS.map((tab) => {
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`relative shrink-0 py-2.5 text-[13px] font-medium transition-colors ${
+                    active
+                      ? "text-[var(--text)]"
+                      : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {tab.label}
+                  {active && (
+                    <span className="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-[var(--accent)]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="mx-auto max-w-7xl px-5 py-8 sm:px-8">
+        {activeTab === "overzicht" && (
+          <OverzichtView
+            songs={songs}
+            years={years}
+            selectedYearIndex={selectedYearIndex}
+            includeCollabs={includeCollabs}
+            onSelectSong={setSelectedSong}
+            onSelectArtist={setSelectedArtist}
+            onNavigateTab={setActiveTab}
+          />
+        )}
+
+        {activeTab === "editie" && (
+          <EditieView
+            songs={songs}
+            years={years}
+            selectedYearIndex={selectedYearIndex}
+            countryNames={countryNames}
+            onSelectSong={setSelectedSong}
+            onSelectArtist={setSelectedArtist}
+          />
+        )}
+
+        {activeTab === "artiesten" && (
+          <ArtiestenView
+            songs={songs}
+            years={years}
+            selectedYearIndex={selectedYearIndex}
+            countryNames={countryNames}
+            includeCollabs={includeCollabs}
+            onToggleCollabs={setIncludeCollabs}
+            onSelectArtist={setSelectedArtist}
+          />
+        )}
+
+        {activeTab === "trends" && (
+          <TrendsView
+            songs={songs}
+            years={years}
+            selectedYearIndex={selectedYearIndex}
+            comparedSongs={comparedSongs}
+            onToggleCompare={handleToggleCompare}
+            onSelectSong={setSelectedSong}
+            onSelectArtist={setSelectedArtist}
+          />
+        )}
+
+        {activeTab === "mutaties" && (
+          <MutatiesView
+            songs={songs}
+            years={years}
+            selectedYearIndex={selectedYearIndex}
+            onSelectSong={setSelectedSong}
+            onSelectArtist={setSelectedArtist}
+          />
+        )}
+
+        {activeTab === "dna" && (
+          <DnaView
+            songs={songs}
+            years={years}
+            selectedYearIndex={selectedYearIndex}
+            countryNames={countryNames}
+          />
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="mt-12 border-t border-[var(--border)] py-6 text-center text-xs text-[var(--text-muted)]">
+        Top 2000 Archief · Editie {currentYear} · 28 edities (1999–2026) · 5.003 unieke nummers
+      </footer>
+
+      {/* Global Search Modal */}
+      <SearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        songs={songs}
+        onSelectSong={(s) => {
+          setSearchOpen(false);
+          setSelectedSong(s);
+        }}
+        onSelectArtist={(a) => {
+          setSearchOpen(false);
+          setSelectedArtist(a);
+        }}
+      />
+
+      {/* Song Detail Drawer */}
+      <SongDrawer
+        song={selectedSong}
+        years={years}
+        countryNames={countryNames}
+        onClose={() => setSelectedSong(null)}
+        onSelectArtist={(a) => {
+          setSelectedSong(null);
+          setSelectedArtist(a);
+        }}
+        onCompareSong={handleCompareFromDrawer}
+      />
+
+      {/* Artist Detail Drawer */}
+      <ArtistDrawer
+        artistName={selectedArtist}
+        songs={songs}
+        years={years}
+        countryNames={countryNames}
+        includeCollabs={includeCollabs}
+        onClose={() => setSelectedArtist(null)}
+        onSelectSong={(s) => {
+          setSelectedArtist(null);
+          setSelectedSong(s);
+        }}
+      />
+    </div>
+  );
+}
