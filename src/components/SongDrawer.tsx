@@ -173,7 +173,7 @@ export function SongDrawer({
             </div>
             <div className="h-56 w-full rounded-2xl border border-[var(--border)] bg-[var(--canvas)]/60 p-3">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartData} margin={{ top: 12, right: 12, left: -6, bottom: 2 }}>
+                <LineChart data={chartData} margin={{ top: 10, right: 12, left: 4, bottom: 2 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
                   <XAxis
                     dataKey="year"

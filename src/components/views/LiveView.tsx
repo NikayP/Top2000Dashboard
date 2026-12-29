@@ -520,7 +520,7 @@ export function LiveView({
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart
                       data={currentChartData}
-                      margin={{ top: 12, right: 8, left: -12, bottom: 2 }}
+                      margin={{ top: 10, right: 10, left: 4, bottom: 2 }}
                     >
                       <CartesianGrid
                         strokeDasharray="3 3"
@@ -540,13 +540,13 @@ export function LiveView({
                       <YAxis
                         reversed
                         domain={[1, 2000]}
-                        ticks={[1, 500, 1000, 2000]}
+                        ticks={[1, 500, 1000, 1500, 2000]}
                         interval={0}
                         tickFormatter={(v) => `#${v}`}
                         tick={{ fontSize: 10, fill: "var(--text-muted)" }}
                         tickLine={false}
                         axisLine={false}
-                        width={46}
+                        width={42}
                       />
                       <Tooltip
                         content={
