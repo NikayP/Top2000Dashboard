@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTheme } from "next-themes";
-import { ChevronLeft, ChevronRight, Moon, Search, Sun } from "lucide-react";
+import { ChevronLeft, ChevronRight, Moon, Pause, Play, Search, Sun } from "lucide-react";
 import type { RawDataset, Song, TabId } from "@/lib/types";
 import { hydrateSongs } from "@/lib/analytics";
 import { useLiveTop2000 } from "@/hooks/useLiveTop2000";
@@ -44,18 +44,75 @@ export function DashboardShell() {
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [comparedIds, setComparedIds] = useState<number[]>([]);
 
-  // Live Top 2000 feed + instant MSE radio audio player
+  // Live Top 2000 feed with adaptive turbo-polling + server clock sync
   const live = useLiveTop2000();
+  const refreshLive = live.refresh;
+
+  // Trigger immediate fresh API sync whenever Icecast inline ICY StreamTitle changes
+  const handleStreamTitleChange = useCallback(() => {
+    void refreshLive(true);
+    // Secondary check 2s later in case NPO's REST track feed lags Icecast by a moment
+    setTimeout(() => {
+      void refreshLive(true);
+    }, 2000);
+  }, [refreshLive]);
+
   const {
     audioState,
     isMuted,
+    volume,
     togglePlay: handleTogglePlay,
     toggleMute: handleToggleMute,
-  } = useInstantRadio(live.data?.streamUrl || "https://icecast.omroep.nl/radio2-bb-mp3");
+    setVolume: handleSetVolume,
+  } = useInstantRadio({
+    streamUrl: live.data?.streamUrl || "https://icecast.omroep.nl/radio2-bb-mp3",
+    onStreamTitleChange: handleStreamTitleChange,
+  });
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  // Live browser tab title
+  const liveTrack = live.data?.current;
+  useEffect(() => {
+    if (liveTrack && (activeTab === "live" || audioState === "playing")) {
+      const rankPrefix = liveTrack.rank ? `#${liveTrack.rank} ` : "";
+      document.title = `${rankPrefix}${liveTrack.title} — ${liveTrack.artist} · Top 2000 Live`;
+    } else {
+      document.title = "Top 2000 Archief (1999–2026)";
+    }
+  }, [liveTrack, activeTab, audioState]);
+
+  // OS / Keyboard Media Session API integration
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    if (liveTrack) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: liveTrack.rank ? `#${liveTrack.rank} ${liveTrack.title}` : liveTrack.title,
+        artist: liveTrack.artist,
+        album: live.data?.broadcast?.presenters
+          ? `NPO Radio 2 Top 2000 · ${live.data.broadcast.presenters}`
+          : "NPO Radio 2 Top 2000",
+        artwork: liveTrack.imageUrl
+          ? [{ src: liveTrack.imageUrl, sizes: "400x400", type: "image/jpeg" }]
+          : [],
+      });
+    }
+    navigator.mediaSession.playbackState =
+      audioState === "playing" ? "playing" : "paused";
+
+    try {
+      navigator.mediaSession.setActionHandler("play", () => {
+        if (audioState !== "playing") handleTogglePlay();
+      });
+      navigator.mediaSession.setActionHandler("pause", () => {
+        if (audioState === "playing") handleTogglePlay();
+      });
+    } catch {
+      // Some browsers restrict certain action handlers
+    }
+  }, [liveTrack, live.data?.broadcast?.presenters, audioState, handleTogglePlay]);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,7 +210,6 @@ export function DashboardShell() {
 
   const { years, countryNames } = dataset.meta;
   const currentYear = years[selectedYearIndex];
-  const liveTrack = live.data?.current;
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--text)] transition-colors">
@@ -175,18 +231,31 @@ export function DashboardShell() {
               </span>
             </button>
 
-            {/* Compact Live Pill when browsing other tabs */}
+            {/* Compact Live Pill + quick play/pause when browsing other tabs */}
             {activeTab !== "live" && liveTrack && (
-              <button
-                onClick={() => setActiveTab("live")}
-                className="hidden items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)] lg:inline-flex"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-                <span className="max-w-[200px] truncate tabular-nums">
-                  {liveTrack.rank ? `#${liveTrack.rank} ` : ""}
-                  {liveTrack.title}
-                </span>
-              </button>
+              <div className="hidden items-center overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)] lg:inline-flex">
+                <button
+                  onClick={handleTogglePlay}
+                  className="flex h-7 w-7 items-center justify-center text-[var(--text-secondary)] transition hover:bg-[var(--surface-subtle)] hover:text-[var(--text)]"
+                  aria-label={audioState === "playing" ? "Pauzeer live radio" : "Start live radio"}
+                >
+                  {audioState === "playing" ? (
+                    <Pause className="h-3 w-3 fill-current text-[var(--accent)]" />
+                  ) : (
+                    <Play className="h-3 w-3 fill-current" />
+                  )}
+                </button>
+                <button
+                  onClick={() => setActiveTab("live")}
+                  className="flex items-center gap-2 border-l border-[var(--border)] py-1 pl-2.5 pr-3 text-xs text-[var(--text-secondary)] transition hover:text-[var(--text)]"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                  <span className="max-w-[200px] truncate tabular-nums">
+                    {liveTrack.rank ? `#${liveTrack.rank} ` : ""}
+                    {liveTrack.title}
+                  </span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -300,11 +369,17 @@ export function DashboardShell() {
             progressPct={live.progressPct}
             elapsedSec={live.elapsedSec}
             totalSec={live.totalSec}
-            onRefresh={live.refresh}
+            remainingSec={live.remainingSec}
+            isBetweenTracks={live.isBetweenTracks}
+            secondsSinceUpdate={live.secondsSinceUpdate}
+            justChanged={live.justChanged}
+            onRefresh={() => live.refresh(true)}
             audioState={audioState}
             isMuted={isMuted}
+            volume={volume}
             onTogglePlay={handleTogglePlay}
             onToggleMute={handleToggleMute}
+            onSetVolume={handleSetVolume}
             onSelectSong={setSelectedSong}
             onSelectArtist={setSelectedArtist}
           />

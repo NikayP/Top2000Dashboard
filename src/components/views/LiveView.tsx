@@ -37,11 +37,17 @@ interface LiveViewProps {
   progressPct: number;
   elapsedSec: number;
   totalSec: number;
+  remainingSec: number;
+  isBetweenTracks: boolean;
+  secondsSinceUpdate: number | null;
+  justChanged: boolean;
   onRefresh: () => void;
   audioState: "idle" | "loading" | "playing" | "error";
   isMuted: boolean;
+  volume: number;
   onTogglePlay: () => void;
   onToggleMute: () => void;
+  onSetVolume: (v: number) => void;
   onSelectSong: (song: Song) => void;
   onSelectArtist: (artist: string) => void;
 }
@@ -86,11 +92,17 @@ export function LiveView({
   progressPct,
   elapsedSec,
   totalSec,
+  remainingSec,
+  isBetweenTracks,
+  secondsSinceUpdate,
+  justChanged,
   onRefresh,
   audioState,
   isMuted,
+  volume,
   onTogglePlay,
   onToggleMute,
+  onSetVolume,
   onSelectSong,
   onSelectArtist,
 }: LiveViewProps) {
@@ -139,13 +151,15 @@ export function LiveView({
     return list;
   }, [currentRank, byRank]);
 
-  // Short-term history: last 8 played songs (matches upcoming count so cards stay balanced)
+  const nextEntry = shortTermUpcoming[0] || null;
+
+  // Short-term history: last 8 played songs (exact same count for symmetry)
   const shortTermHistory = useMemo(
     () => (liveData?.history || []).slice(0, SHORT_TERM_COUNT),
     [liveData?.history]
   );
 
-  // Full remaining schedule grouped by Day -> Hour (all remaining songs down to #1)
+  // Full remaining schedule grouped by Day -> Hour
   const upcomingSchedule = useMemo(() => {
     const maxRank = currentRank ? currentRank - 1 : 2000;
     const dayMap = new Map<string, Map<string, YearEntry[]>>();
@@ -166,7 +180,7 @@ export function LiveView({
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([hour, items]) => ({
             hour,
-            items: items.sort((a, b) => b.rank - a.rank), // countdown order
+            items: items.sort((a, b) => b.rank - a.rank),
           }));
         const count = hours.reduce((acc, h) => acc + h.items.length, 0);
         const firstRank = hours[0]?.items[0]?.rank ?? 0;
@@ -185,7 +199,6 @@ export function LiveView({
     return upcomingSchedule[0];
   }, [upcomingSchedule, selectedDay]);
 
-  // "Wanneer komt mijn nummer?" lookup across the full 2026 list
   const lookupResults = useMemo(() => {
     const q = lookupQuery.trim().toLowerCase();
     if (!q) return [];
@@ -221,19 +234,25 @@ export function LiveView({
     setTimeout(() => setRefreshing(false), 600);
   };
 
+  const trackKey = currentTrack
+    ? `${currentTrack.rawTitle}-${currentTrack.startTime}`
+    : "empty";
+
   return (
     <div className="space-y-8">
       {/* Top Bar: Live status, DJ & Audio stream */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <div className="inline-flex items-center gap-2 text-xs font-medium text-[var(--accent)]">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--accent)] opacity-75" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--accent)]" />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium">
+            <span className="inline-flex items-center gap-2 text-[var(--accent)]">
+              <span className="relative flex h-2 w-2">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--accent)] opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--accent)]" />
+              </span>
+              Nu live op NPO Radio 2
             </span>
-            Nu live op NPO Radio 2
             {liveData?.broadcast?.presenters && (
-              <span className="text-[var(--text-secondary)]">
+              <span className="text-[var(--text-secondary)] tabular-nums">
                 · {liveData.broadcast.presenters}
                 {liveData.broadcast.startTime && liveData.broadcast.endTime
                   ? ` (${formatClockHHMM(liveData.broadcast.startTime)}–${formatClockHHMM(
@@ -242,14 +261,28 @@ export function LiveView({
                   : ""}
               </span>
             )}
+            {liveData?.nextBroadcast?.presenters && (
+              <span className="hidden text-[var(--text-muted)] tabular-nums md:inline">
+                · straks {formatClockHHMM(liveData.nextBroadcast.startTime)}{" "}
+                {liveData.nextBroadcast.presenters}
+              </span>
+            )}
           </div>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight text-[var(--text)]">
             Top 2000 Live 2026
           </h1>
         </div>
 
-        {/* Audio stream + Refresh controls */}
+        {/* Audio stream + Live freshness + Refresh controls */}
         <div className="flex flex-wrap items-center gap-2">
+          {secondsSinceUpdate !== null && (
+            <span className="hidden text-[11px] text-[var(--text-muted)] tabular-nums sm:inline">
+              {secondsSinceUpdate <= 2
+                ? "Zojuist bijgewerkt"
+                : `${secondsSinceUpdate}s geleden`}
+            </span>
+          )}
+
           <button
             onClick={onTogglePlay}
             className={`inline-flex h-9 items-center gap-2 rounded-full px-4 text-xs font-medium transition ${
@@ -282,20 +315,36 @@ export function LiveView({
           </button>
 
           {audioState === "playing" && (
-            <button
-              onClick={onToggleMute}
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:text-[var(--text)]"
-              aria-label={isMuted ? "Geluid aan" : "Geluid dempen"}
-            >
-              {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-            </button>
+            <div className="flex h-9 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3">
+              <button
+                onClick={onToggleMute}
+                className="text-[var(--text-secondary)] transition hover:text-[var(--text)]"
+                aria-label={isMuted ? "Geluid aan" : "Geluid dempen"}
+              >
+                {isMuted || volume === 0 ? (
+                  <VolumeX className="h-3.5 w-3.5" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={isMuted ? 0 : volume}
+                onChange={(e) => onSetVolume(Number(e.target.value))}
+                aria-label="Volume"
+                className="h-1 w-16 cursor-pointer accent-[var(--accent)]"
+              />
+            </div>
           )}
 
           <button
             onClick={handleManualRefresh}
             className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
             aria-label="Ververs live feed"
-            title="Ververs live feed"
+            title="Nu verversen"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
           </button>
@@ -335,8 +384,15 @@ export function LiveView({
           </div>
         </div>
       ) : currentTrack ? (
-        <section className="surface-card overflow-hidden rounded-2xl p-6">
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section
+          className={`surface-card overflow-hidden rounded-2xl p-6 transition-shadow duration-700 ${
+            justChanged ? "ring-1 ring-[var(--accent)]/50" : ""
+          }`}
+        >
+          <div
+            key={trackKey}
+            className="animate-track-enter grid grid-cols-1 gap-6 lg:grid-cols-12"
+          >
             {/* Left: Artwork + Track Info + Progress */}
             <div className="flex flex-col justify-between gap-5 lg:col-span-7">
               <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
@@ -375,6 +431,11 @@ export function LiveView({
                         2025: #{currentEntry.prevRank}
                       </span>
                     )}
+                    {justChanged && (
+                      <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                        Nu gestart
+                      </span>
+                    )}
                   </div>
 
                   <h2 className="mt-2 truncate text-2xl font-semibold tracking-tight text-[var(--text)] sm:text-3xl">
@@ -408,22 +469,44 @@ export function LiveView({
                 </div>
               </div>
 
+              {/* Live track progress OR smooth between-tracks studio transition */}
               {totalSec > 0 && (
                 <div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--text)] transition-all duration-1000 ease-linear"
-                      style={{ width: `${progressPct}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-                    <span>
-                      {formatClockHHMM(currentTrack.startTime)} · {formatDuration(elapsedSec)}
-                    </span>
-                    <span>
-                      {formatDuration(totalSec)} · {formatClockHHMM(currentTrack.endTime)}
-                    </span>
-                  </div>
+                  {isBetweenTracks ? (
+                    <>
+                      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                        <div className="animate-live-sweep absolute inset-y-0 w-1/3 rounded-full bg-[var(--accent)]" />
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                          Tussen twee nummers (studio / DJ) — ververst automatisch…
+                        </span>
+                        {nextEntry && (
+                          <span className="hidden truncate text-[var(--text-muted)] tabular-nums sm:inline">
+                            Straks: #{nextEntry.rank} {nextEntry.song.title}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--text)] transition-all duration-1000 ease-linear"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <span>
+                          {formatClockHHMM(currentTrack.startTime)} · {formatDuration(elapsedSec)}
+                        </span>
+                        <span>
+                          nog {formatDuration(remainingSec)} · {formatClockHHMM(currentTrack.endTime)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -443,11 +526,11 @@ export function LiveView({
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div className="h-36 w-full">
+                <div className="h-40 w-full">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart
                       data={currentChartData}
-                      margin={{ top: 6, right: 6, left: -18, bottom: 0 }}
+                      margin={{ top: 12, right: 8, left: -12, bottom: 2 }}
                     >
                       <CartesianGrid
                         strokeDasharray="3 3"
@@ -463,11 +546,12 @@ export function LiveView({
                       <YAxis
                         reversed
                         domain={[1, 2000]}
-                        ticks={[1, 500, 1000, 2000]}
+                        ticks={[1, 500, 1000, 1500, 2000]}
                         tickFormatter={(v) => `#${v}`}
                         tick={{ fontSize: 10, fill: "var(--text-muted)" }}
                         tickLine={false}
                         axisLine={false}
+                        width={46}
                       />
                       <Tooltip
                         content={
@@ -652,7 +736,7 @@ export function LiveView({
         </section>
       </div>
 
-      {/* Full Upcoming Schedule (all remaining hours down to #1) + Instant Lookup */}
+      {/* Full Upcoming Schedule (symmetrical full-width) + Instant Lookup */}
       <section className="space-y-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
@@ -666,7 +750,6 @@ export function LiveView({
             </p>
           </div>
 
-          {/* Search any song in 2026 */}
           <div className="relative w-full sm:w-80">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
             <input
@@ -678,7 +761,6 @@ export function LiveView({
           </div>
         </div>
 
-        {/* Instant lookup results if typing */}
         {lookupResults.length > 0 && (
           <div className="surface-card rounded-2xl p-4">
             <div className="mb-2 px-2 text-xs font-medium text-[var(--text-muted)]">
@@ -758,11 +840,7 @@ export function LiveView({
                     {formatDayLabel(d.day)}
                     {idx === 0 ? " (vandaag)" : ""}
                   </span>
-                  <span
-                    className={
-                      active ? "opacity-75" : "text-[var(--text-muted)]"
-                    }
-                  >
+                  <span className={active ? "opacity-75" : "text-[var(--text-muted)]"}>
                     #{d.firstRank}–#{d.lastRank}
                   </span>
                 </button>
@@ -771,10 +849,9 @@ export function LiveView({
           </div>
         )}
 
-        {/* Symmetrical full-width schedule card with hour filter */}
+        {/* Symmetrical full-width schedule card with hour quick-filter */}
         {activeDayObj && (
           <div className="surface-card overflow-hidden rounded-2xl">
-            {/* Hour quick-filter bar */}
             <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border)] px-5 py-3.5">
               <button
                 onClick={() => setSelectedHour("all")}
@@ -805,7 +882,6 @@ export function LiveView({
               })}
             </div>
 
-            {/* Symmetrical hour sections */}
             <div className="divide-y divide-[var(--border)]">
               {activeDayObj.hours
                 .filter((h) => selectedHour === "all" || h.hour === selectedHour)
@@ -814,7 +890,6 @@ export function LiveView({
                   const lastR = h.items[h.items.length - 1]?.rank;
                   return (
                     <div key={h.hour}>
-                      {/* Full-width hour header */}
                       <div className="flex items-center justify-between bg-[var(--surface-subtle)]/70 px-5 py-2.5 text-xs">
                         <span className="font-semibold text-[var(--text)] tabular-nums">
                           {h.hour.replace(" uur", "")}
@@ -824,7 +899,6 @@ export function LiveView({
                         </span>
                       </div>
 
-                      {/* Aligned rows */}
                       <div className="divide-y divide-[var(--border)]">
                         {h.items.map((e) => (
                           <div

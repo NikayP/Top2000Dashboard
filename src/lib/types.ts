@@ -99,9 +99,11 @@ export interface LiveBroadcastInfo {
 export interface LiveApiResponse {
   ok: boolean;
   fetchedAt: string;
+  serverNowMs: number;
   current: LiveTrackItem | null;
   history: LiveTrackItem[];
   broadcast: LiveBroadcastInfo | null;
+  nextBroadcast: LiveBroadcastInfo | null;
   streamUrl: string;
   error?: string;
 }

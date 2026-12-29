@@ -7,19 +7,122 @@ export type RadioState = "idle" | "loading" | "playing" | "error";
 const DEFAULT_STREAM = "https://icecast.omroep.nl/radio2-bb-mp3";
 
 /**
- * Instant-start live MP3 radio player using MediaSource Extensions (MSE) + fetch().
- * Bypassing native <audio src="..."> Icecast demuxer probing cuts startup latency
- * from 8-15 seconds down to ~200-350ms in Chromium/Firefox.
- * Falls back cleanly to native <audio> on browsers without MSE audio/mpeg support (e.g. iOS Safari).
+ * Exact byte-level ICY metadata demuxer for Icecast streams.
+ * Strips every (1 + L*16)-byte metadata block interleaved every `metaint` audio bytes
+ * so pure MP3 frames reach MediaSource while emitting realtime StreamTitle changes.
  */
-export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
+class IcyStreamDemuxer {
+  private metaint: number;
+  private mode: "audio" | "metaLen" | "metaBody" = "audio";
+  private remaining: number;
+  private metaChunks: number[] = [];
+  private decoder = new TextDecoder("utf-8");
+  private lastTitle = "";
+  private onTitle: (title: string) => void;
+
+  constructor(metaint: number, onTitle: (title: string) => void) {
+    this.metaint = metaint;
+    this.remaining = metaint;
+    this.onTitle = onTitle;
+  }
+
+  process(chunk: Uint8Array): Uint8Array {
+    if (this.metaint <= 0) return chunk;
+
+    const audioSlices: Uint8Array[] = [];
+    let totalAudio = 0;
+    let offset = 0;
+
+    while (offset < chunk.length) {
+      if (this.mode === "audio") {
+        const take = Math.min(this.remaining, chunk.length - offset);
+        if (take > 0) {
+          audioSlices.push(chunk.subarray(offset, offset + take));
+          totalAudio += take;
+          offset += take;
+          this.remaining -= take;
+        }
+        if (this.remaining === 0) {
+          this.mode = "metaLen";
+        }
+      } else if (this.mode === "metaLen") {
+        const len = chunk[offset] * 16;
+        offset += 1;
+        if (len === 0) {
+          this.mode = "audio";
+          this.remaining = this.metaint;
+        } else {
+          this.mode = "metaBody";
+          this.remaining = len;
+          this.metaChunks = [];
+        }
+      } else {
+        const take = Math.min(this.remaining, chunk.length - offset);
+        for (let i = 0; i < take; i++) {
+          this.metaChunks.push(chunk[offset + i]);
+        }
+        offset += take;
+        this.remaining -= take;
+
+        if (this.remaining === 0) {
+          const text = this.decoder
+            .decode(new Uint8Array(this.metaChunks))
+            .replace(/\0+$/, "");
+          const match = text.match(/StreamTitle='([^']*)'/);
+          const title = match ? match[1].trim() : "";
+          if (title && title !== this.lastTitle) {
+            this.lastTitle = title;
+            this.onTitle(title);
+          }
+          this.mode = "audio";
+          this.remaining = this.metaint;
+        }
+      }
+    }
+
+    if (audioSlices.length === 1) return audioSlices[0];
+    const out = new Uint8Array(totalAudio);
+    let pos = 0;
+    for (const s of audioSlices) {
+      out.set(s, pos);
+      pos += s.length;
+    }
+    return out;
+  }
+}
+
+interface UseInstantRadioOptions {
+  streamUrl?: string;
+  onStreamTitleChange?: (streamTitle: string) => void;
+}
+
+/**
+ * Instant-start live MP3 radio player using MediaSource Extensions (MSE) + fetch().
+ * - Starts playback in ~200-350ms (skips native <audio> Icecast demuxer probing)
+ * - Reads live inline ICY StreamTitle metadata directly from NPO's Icecast stream
+ *   to trigger instant track-change refreshes the exact moment a song starts
+ * - Automatically prunes old buffer memory for multi-hour listening
+ * - Clean native <audio> fallback on browsers without MSE audio/mpeg (e.g. iOS Safari)
+ */
+export function useInstantRadio({
+  streamUrl = DEFAULT_STREAM,
+  onStreamTitleChange,
+}: UseInstantRadioOptions = {}) {
   const [audioState, setAudioState] = useState<RadioState>("idle");
   const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolumeState] = useState(0.85);
+  const [icyTitle, setIcyTitle] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const isMutedRef = useRef(false);
+  const volumeRef = useRef(0.85);
+  const onTitleRef = useRef(onStreamTitleChange);
+
+  useEffect(() => {
+    onTitleRef.current = onStreamTitleChange;
+  }, [onStreamTitleChange]);
 
   const stopInternal = useCallback(() => {
     if (abortRef.current) {
@@ -41,6 +144,7 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
   useEffect(() => {
     const audio = new Audio();
     audio.preload = "none";
+    audio.volume = volumeRef.current;
     audioRef.current = audio;
     return () => {
       stopInternal();
@@ -52,6 +156,7 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
     async (audio: HTMLAudioElement, url: string) => {
       audio.src = `${url}?t=${Date.now()}`;
       audio.muted = isMutedRef.current;
+      audio.volume = volumeRef.current;
       try {
         await audio.play();
         setAudioState("playing");
@@ -73,12 +178,16 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
 
       audio.src = objUrl;
       audio.muted = isMutedRef.current;
+      audio.volume = volumeRef.current;
 
-      // Start network fetch immediately in parallel with MediaSource sourceopen
+      // Request inline ICY metadata for instant millisecond track-change detection
       const fetchPromise = fetch(url, {
         signal: controller.signal,
         mode: "cors",
         cache: "no-store",
+        headers: {
+          "Icy-MetaData": "1",
+        },
       });
 
       const sourceOpenPromise = new Promise<SourceBuffer>((resolve, reject) => {
@@ -101,6 +210,15 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
           throw new Error(`HTTP ${res.status}`);
         }
 
+        const metaintHeader = Number(res.headers.get("icy-metaint") || "0");
+        const demuxer =
+          metaintHeader > 0
+            ? new IcyStreamDemuxer(metaintHeader, (title) => {
+                setIcyTitle(title);
+                onTitleRef.current?.(title);
+              })
+            : null;
+
         const reader = res.body.getReader();
         let playTriggered = false;
         let lastPruneSec = 0;
@@ -114,16 +232,18 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
             sourceBuffer.addEventListener("updateend", () => resolve(), { once: true });
           });
 
-        // Feed chunks continuously as they arrive
         while (!controller.signal.aborted) {
           const { done, value } = await reader.read();
           if (done || controller.signal.aborted) break;
           if (!value || value.byteLength === 0) continue;
 
+          const audioChunk = demuxer ? demuxer.process(value) : value;
+          if (audioChunk.byteLength === 0) continue;
+
           await waitForUpdateEnd();
           if (controller.signal.aborted || mediaSource.readyState !== "open") break;
 
-          // Periodically prune old buffered audio (>45s behind playhead) to keep memory flat
+          // Keep memory flat over long sessions
           if (
             audio.currentTime > 60 &&
             audio.currentTime - lastPruneSec > 30 &&
@@ -145,15 +265,14 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
           if (controller.signal.aborted || mediaSource.readyState !== "open") break;
 
           try {
-            sourceBuffer.appendBuffer(value);
+            sourceBuffer.appendBuffer(audioChunk as BufferSource);
           } catch {
-            // If QuotaExceededError, drop older buffer and retry once
             if (sourceBuffer.buffered.length > 0 && audio.currentTime > 10) {
               await waitForUpdateEnd();
               try {
                 sourceBuffer.remove(0, audio.currentTime - 5);
                 await waitForUpdateEnd();
-                sourceBuffer.appendBuffer(value);
+                sourceBuffer.appendBuffer(audioChunk as BufferSource);
               } catch {
                 // Skip chunk
               }
@@ -164,7 +283,6 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
             playTriggered = true;
             await waitForUpdateEnd();
             if (!controller.signal.aborted) {
-              // Jump to the latest live edge of the initial Icecast burst
               if (sourceBuffer.buffered.length > 0) {
                 const liveEdge = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
                 if (liveEdge > 1.5) {
@@ -178,7 +296,6 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        // Fallback to native audio if MSE or CORS fails
         stopInternal();
         console.warn("MSE stream fallback:", err);
         await startNativeFallback(audio, url);
@@ -219,10 +336,27 @@ export function useInstantRadio(streamUrl = DEFAULT_STREAM) {
     }
   }, []);
 
+  const setVolume = useCallback((v: number) => {
+    const clamped = Math.max(0, Math.min(1, v));
+    volumeRef.current = clamped;
+    setVolumeState(clamped);
+    if (audioRef.current) {
+      audioRef.current.volume = clamped;
+      if (clamped > 0 && isMutedRef.current) {
+        isMutedRef.current = false;
+        setIsMuted(false);
+        audioRef.current.muted = false;
+      }
+    }
+  }, []);
+
   return {
     audioState,
     isMuted,
+    volume,
+    icyTitle,
     togglePlay,
     toggleMute,
+    setVolume,
   };
 }

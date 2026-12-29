@@ -64,34 +64,56 @@ function getAmsterdamIsoLocal(): string {
   return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
-function pickCurrentBroadcast(list: RawNpoBroadcast[]): LiveBroadcastInfo | null {
-  if (!Array.isArray(list) || list.length === 0) return null;
-  const nowNl = getAmsterdamIsoLocal();
-
-  const active = list.find(
-    (b) =>
-      b.startdatetime &&
-      b.stopdatetime &&
-      b.startdatetime <= nowNl &&
-      nowNl <= b.stopdatetime
-  );
-  const chosen = active || list[0];
-  if (!chosen) return null;
-
+function toBroadcastInfo(raw: RawNpoBroadcast): LiveBroadcastInfo {
   return {
-    title: (chosen.title || "NPO Radio 2 Top 2000").trim(),
-    presenters: (chosen.presenters || "").trim(),
-    startTime: chosen.startdatetime || "",
-    endTime: chosen.stopdatetime || "",
-    imageUrl: chosen.image_url_400x400 || chosen.image_url_200x200 || null,
+    title: (raw.title || "NPO Radio 2 Top 2000").trim(),
+    presenters: (raw.presenters || "").trim(),
+    startTime: raw.startdatetime || "",
+    endTime: raw.stopdatetime || "",
+    imageUrl: raw.image_url_400x400 || raw.image_url_200x200 || null,
   };
 }
 
-export async function GET() {
+function pickBroadcasts(list: RawNpoBroadcast[]): {
+  current: LiveBroadcastInfo | null;
+  next: LiveBroadcastInfo | null;
+} {
+  if (!Array.isArray(list) || list.length === 0) {
+    return { current: null, next: null };
+  }
+  const nowNl = getAmsterdamIsoLocal();
+
+  const sorted = [...list]
+    .filter((b) => b.startdatetime && b.stopdatetime)
+    .sort((a, b) => (a.startdatetime || "").localeCompare(b.startdatetime || ""));
+
+  const activeIdx = sorted.findIndex(
+    (b) => (b.startdatetime || "") <= nowNl && nowNl < (b.stopdatetime || "")
+  );
+
+  if (activeIdx >= 0) {
+    return {
+      current: toBroadcastInfo(sorted[activeIdx]),
+      next: sorted[activeIdx + 1] ? toBroadcastInfo(sorted[activeIdx + 1]) : null,
+    };
+  }
+
+  const upcomingIdx = sorted.findIndex((b) => (b.startdatetime || "") > nowNl);
+  return {
+    current: list[0] ? toBroadcastInfo(list[0]) : null,
+    next: upcomingIdx >= 0 ? toBroadcastInfo(sorted[upcomingIdx]) : null,
+  };
+}
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const isFresh = url.searchParams.get("fresh") === "1";
+
   try {
     const headers = {
       "User-Agent": "Top2000Dashboard/1.0",
       Accept: "application/json",
+      "Cache-Control": "no-cache",
     };
 
     const [tracksRes, broadcastsRes] = await Promise.all([
@@ -111,32 +133,46 @@ export async function GET() {
     const parsedTracks = (tracksJson.data || []).map(parseNpoTrack);
     const current = parsedTracks[0] || null;
     const history = parsedTracks.slice(1, 35);
-    const broadcast = pickCurrentBroadcast(broadcastsJson.data || []);
+    const { current: broadcast, next: nextBroadcast } = pickBroadcasts(
+      broadcastsJson.data || []
+    );
 
+    const serverNowMs = Date.now();
     const payload: LiveApiResponse = {
       ok: true,
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: new Date(serverNowMs).toISOString(),
+      serverNowMs,
       current,
       history,
       broadcast,
+      nextBroadcast,
       streamUrl: STREAM_URL,
     };
 
     return NextResponse.json(payload, {
       headers: {
-        "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
+        // Fresh transition checks bypass CDN completely; regular polls cache max 3s
+        "Cache-Control": isFresh
+          ? "no-store, no-cache, must-revalidate"
+          : "public, s-maxage=3, stale-while-revalidate=2",
       },
     });
   } catch (err) {
+    const serverNowMs = Date.now();
     const payload: LiveApiResponse = {
       ok: false,
-      fetchedAt: new Date().toISOString(),
+      fetchedAt: new Date(serverNowMs).toISOString(),
+      serverNowMs,
       current: null,
       history: [],
       broadcast: null,
+      nextBroadcast: null,
       streamUrl: STREAM_URL,
       error: err instanceof Error ? err.message : "Onbekende fout",
     };
-    return NextResponse.json(payload, { status: 200 });
+    return NextResponse.json(payload, {
+      status: 200,
+      headers: { "Cache-Control": "no-store" },
+    });
   }
 }

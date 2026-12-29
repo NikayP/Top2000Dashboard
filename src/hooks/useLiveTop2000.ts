@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveApiResponse } from "@/lib/types";
 
-const POLL_INTERVAL_MS = 20_000;
+const NORMAL_POLL_MS = 8_000;
+const TRANSITION_POLL_MS = 2_500;
+const PRE_END_WINDOW_MS = 12_000;
 
 /** Parse NPO local Dutch timestamp (e.g. "2026-12-29T14:47:36") into epoch ms (CET = +01:00 in December) */
 export function parseDutchTimeMs(ts: string): number | null {
@@ -22,81 +24,161 @@ export function useLiveTop2000() {
   const [data, setData] = useState<LiveApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [lastUpdatedMs, setLastUpdatedMs] = useState<number | null>(null);
+  const [justChanged, setJustChanged] = useState(false);
 
-  const refresh = useCallback(async () => {
+  const clockOffsetRef = useRef(0);
+  const lastTrackKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
+  const currentEndMsRef = useRef<number | null>(null);
+
+  const refresh = useCallback(async (forceFresh = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      const res = await fetch("/api/live", { cache: "no-store" });
+      const url = forceFresh ? `/api/live?fresh=1&t=${Date.now()}` : "/api/live";
+      const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) return;
       const json = (await res.json()) as LiveApiResponse;
+
+      if (json.serverNowMs) {
+        clockOffsetRef.current = json.serverNowMs - Date.now();
+      }
+
+      const nextKey = json.current
+        ? `${json.current.rawTitle}|${json.current.startTime}`
+        : null;
+
+      if (nextKey && lastTrackKeyRef.current && nextKey !== lastTrackKeyRef.current) {
+        setJustChanged(true);
+        setTimeout(() => setJustChanged(false), 3000);
+      }
+      if (nextKey) {
+        lastTrackKeyRef.current = nextKey;
+      }
+
+      currentEndMsRef.current = json.current
+        ? parseDutchTimeMs(json.current.endTime)
+        : null;
+
       setData(json);
+      setLastUpdatedMs(Date.now());
     } catch {
-      // Keep previous data on transient network error
+      // Keep previous data on transient error
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }, []);
 
-  // Poll every 20s while tab is visible
+  // Adaptive polling loop:
+  // - 8s normally during a track
+  // - 2.5s with ?fresh=1 in the last 12s of a track AND while waiting between tracks (DJ talk / news)
+  // - pauses when tab hidden, refreshes immediately with ?fresh=1 on tab focus/visibility/online
   useEffect(() => {
-    refresh();
-    let timer: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-    const startPolling = () => {
-      if (timer) clearInterval(timer);
-      timer = setInterval(() => {
-        if (document.visibilityState === "visible") {
-          refresh();
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (timeoutId) clearTimeout(timeoutId);
+
+      if (document.visibilityState !== "visible") return;
+
+      const correctedNow = Date.now() + clockOffsetRef.current;
+      const endMs = currentEndMsRef.current;
+      let delay = NORMAL_POLL_MS;
+      let useFresh = false;
+
+      if (endMs !== null) {
+        const remaining = endMs - correctedNow;
+        if (remaining <= PRE_END_WINDOW_MS) {
+          // Near end of song or between songs: turbo poll with cache bypass
+          delay = TRANSITION_POLL_MS;
+          useFresh = true;
+        } else if (remaining - PRE_END_WINDOW_MS < NORMAL_POLL_MS) {
+          // Wake up right as we enter the pre-end window
+          delay = Math.max(1500, remaining - PRE_END_WINDOW_MS);
         }
-      }, POLL_INTERVAL_MS);
+      }
+
+      timeoutId = setTimeout(async () => {
+        if (cancelled) return;
+        await refresh(useFresh);
+        scheduleNext();
+      }, delay);
     };
 
-    const onVisibility = () => {
+    const runImmediate = async (fresh: boolean) => {
+      if (timeoutId) clearTimeout(timeoutId);
+      await refresh(fresh);
+      scheduleNext();
+    };
+
+    void runImmediate(true);
+
+    const onVisible = () => {
       if (document.visibilityState === "visible") {
-        refresh();
+        void runImmediate(true);
+      } else if (timeoutId) {
+        clearTimeout(timeoutId);
       }
     };
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        void runImmediate(true);
+      }
+    };
+    const onOnline = () => void runImmediate(true);
 
-    startPolling();
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
 
     return () => {
-      if (timer) clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
     };
   }, [refresh]);
 
-  // 1-second tick for smooth track progress bar
+  // Smooth 1-second studio clock tick
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // Trigger an extra refresh shortly after the current track's endTime
-  const currentEndTime = data?.current?.endTime || "";
-  useEffect(() => {
-    const endMs = parseDutchTimeMs(currentEndTime);
-    if (!endMs) return;
-    const delay = endMs - Date.now() + 3000;
-    if (delay <= 0 || delay > 600_000) return;
-    const t = setTimeout(() => {
-      if (document.visibilityState === "visible") refresh();
-    }, delay);
-    return () => clearTimeout(t);
-  }, [currentEndTime, refresh]);
+  const correctedNowMs = nowMs + clockOffsetRef.current;
 
-  // Compute progress percentage (0..100) for current track
   let progressPct = 0;
   let elapsedSec = 0;
   let totalSec = 0;
+  let remainingSec = 0;
+  let isBetweenTracks = false;
+
   if (data?.current) {
     const startMs = parseDutchTimeMs(data.current.startTime);
     const endMs = parseDutchTimeMs(data.current.endTime);
     if (startMs && endMs && endMs > startMs) {
       totalSec = Math.round((endMs - startMs) / 1000);
-      elapsedSec = Math.max(0, Math.min(totalSec, Math.round((nowMs - startMs) / 1000)));
-      progressPct = Math.max(0, Math.min(100, ((nowMs - startMs) / (endMs - startMs)) * 100));
+      elapsedSec = Math.max(
+        0,
+        Math.min(totalSec, Math.round((correctedNowMs - startMs) / 1000))
+      );
+      remainingSec = Math.max(0, Math.round((endMs - correctedNowMs) / 1000));
+      progressPct = Math.max(
+        0,
+        Math.min(100, ((correctedNowMs - startMs) / (endMs - startMs)) * 100)
+      );
+      // Track ended more than 4s ago and NPO hasn't posted the next track yet (DJ talk / news)
+      isBetweenTracks = correctedNowMs > endMs + 4_000;
     }
   }
+
+  const secondsSinceUpdate =
+    lastUpdatedMs !== null ? Math.max(0, Math.round((nowMs - lastUpdatedMs) / 1000)) : null;
 
   return {
     data,
@@ -105,5 +187,9 @@ export function useLiveTop2000() {
     progressPct,
     elapsedSec,
     totalSec,
+    remainingSec,
+    isBetweenTracks,
+    secondsSinceUpdate,
+    justChanged,
   };
 }
