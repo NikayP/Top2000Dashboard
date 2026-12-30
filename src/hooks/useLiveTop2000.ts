@@ -1,20 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { LiveApiResponse, LiveSyncMode, LiveTrackItem } from "@/lib/types";
 
 const NORMAL_POLL_MS = 5_000;
 const TRANSITION_POLL_MS = 2_000;
 const PRE_END_WINDOW_MS = 28_000;
 
-const DEFAULT_STREAM_OFFSET_MS = 26_000;
+// Typical NPO Radio 2 webstream / Icecast / HLS audio delay behind studio clock (~26-32s)
+const DEFAULT_STREAM_OFFSET_MS = 28_000;
 const MIN_STREAM_OFFSET_MS = 10_000;
-const MAX_STREAM_OFFSET_MS = 38_000;
+const MAX_STREAM_OFFSET_MS = 45_000;
+// Cap how far ahead we will hold a track so a corrupted timestamp can never trap the UI in the past
+const MAX_FUTURE_HOLD_MS = 120_000;
 
 const SYNC_MODE_STORAGE_KEY = "top2000-live-sync-mode";
-const OFFSET_STORAGE_KEY = "top2000-live-stream-offset-ms";
 
 export type BetweenTracksReason = "none" | "dj" | "news";
+
+export interface UseLiveTop2000Options {
+  /** Measured audio delay (ms behind studio) when the built-in radio player is actively playing */
+  playerDelayMs?: number | null;
+}
 
 /** Parse NPO local Dutch timestamp (e.g. "2026-12-29T14:47:36") into epoch ms (CET = +01:00 in December) */
 export function parseDutchTimeMs(ts: string): number | null {
@@ -47,38 +54,36 @@ function getDutchMinute(epochMs: number): number {
   return d.getUTCMinutes();
 }
 
-export function useLiveTop2000() {
-  const [data, setData] = useState<LiveApiResponse | null>(null);
+export function useLiveTop2000({ playerDelayMs = null }: UseLiveTop2000Options = {}) {
+  const [rawData, setRawData] = useState<LiveApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [lastUpdatedMs, setLastUpdatedMs] = useState<number | null>(null);
   const [justChanged, setJustChanged] = useState(false);
 
   const [syncMode, setSyncModeState] = useState<LiveSyncMode>("stream");
-  const [streamOffsetMs, setStreamOffsetMs] = useState<number>(DEFAULT_STREAM_OFFSET_MS);
 
   const clockOffsetRef = useRef(0);
-  const streamOffsetRef = useRef(DEFAULT_STREAM_OFFSET_MS);
-  const lastTrackKeyRef = useRef<string | null>(null);
-  const lastPollOkMsRef = useRef<number | null>(null);
+  const newestTrackStartMsRef = useRef<number | null>(null);
+  const prevDisplayedKeyRef = useRef<string | null>(null);
+  const prevSyncModeRef = useRef<LiveSyncMode>("stream");
+  const justChangedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightRef = useRef(false);
   const currentEndMsRef = useRef<number | null>(null);
 
-  // Restore saved sync mode & calibrated stream offset on mount
+  useEffect(() => {
+    return () => {
+      if (justChangedTimerRef.current) clearTimeout(justChangedTimerRef.current);
+    };
+  }, []);
+
+  // Restore saved sync mode on mount
   useEffect(() => {
     try {
       const savedMode = window.localStorage.getItem(SYNC_MODE_STORAGE_KEY);
       if (savedMode === "stream" || savedMode === "fm") {
         setSyncModeState(savedMode);
-      }
-      const savedOffset = Number(window.sessionStorage.getItem(OFFSET_STORAGE_KEY));
-      if (
-        !Number.isNaN(savedOffset) &&
-        savedOffset >= MIN_STREAM_OFFSET_MS &&
-        savedOffset <= MAX_STREAM_OFFSET_MS
-      ) {
-        streamOffsetRef.current = savedOffset;
-        setStreamOffsetMs(savedOffset);
+        prevSyncModeRef.current = savedMode;
       }
     } catch {
       // Storage unavailable
@@ -94,88 +99,55 @@ export function useLiveTop2000() {
     }
   }, []);
 
-  const updateStreamOffset = useCallback((nextOffsetMs: number) => {
-    const clamped = Math.max(
-      MIN_STREAM_OFFSET_MS,
-      Math.min(MAX_STREAM_OFFSET_MS, Math.round(nextOffsetMs))
-    );
-    streamOffsetRef.current = clamped;
-    setStreamOffsetMs(clamped);
+  const refresh = useCallback(async (forceFresh = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
-      window.sessionStorage.setItem(OFFSET_STORAGE_KEY, String(clamped));
+      const url = forceFresh ? `/api/live?fresh=1&t=${Date.now()}` : "/api/live";
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as LiveApiResponse;
+
+      const clientNow = Date.now();
+      if (json.serverNowMs) {
+        clockOffsetRef.current = json.serverNowMs - clientNow;
+      }
+
+      // Keep previous valid feed on transient upstream errors
+      if (!json.ok && newestTrackStartMsRef.current !== null) {
+        return;
+      }
+
+      // Monotonicity guard: never let a stale edge response roll the feed backwards
+      const incomingStartMs = json.current
+        ? parseDutchTimeMs(json.current.startTime)
+        : null;
+      if (
+        incomingStartMs !== null &&
+        newestTrackStartMsRef.current !== null &&
+        incomingStartMs < newestTrackStartMsRef.current
+      ) {
+        setLastUpdatedMs(clientNow);
+        return;
+      }
+
+      if (incomingStartMs !== null) {
+        newestTrackStartMsRef.current = incomingStartMs;
+      }
+
+      currentEndMsRef.current = json.current
+        ? parseDutchTimeMs(json.current.endTime)
+        : null;
+
+      setRawData(json);
+      setLastUpdatedMs(clientNow);
     } catch {
-      // Ignore storage errors
+      // Keep previous data on transient error
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
     }
   }, []);
-
-  const refresh = useCallback(
-    async (forceFresh = false) => {
-      if (inFlightRef.current) return;
-      inFlightRef.current = true;
-      try {
-        const url = forceFresh ? `/api/live?fresh=1&t=${Date.now()}` : "/api/live";
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) return;
-        const json = (await res.json()) as LiveApiResponse;
-
-        const clientNow = Date.now();
-        if (json.serverNowMs) {
-          clockOffsetRef.current = json.serverNowMs - clientNow;
-        }
-        const correctedNow = clientNow + clockOffsetRef.current;
-
-        const nextKey = getTrackStableKey(json.current);
-        const startMs = json.current ? parseDutchTimeMs(json.current.startTime) : null;
-        const isLiveTransition =
-          Boolean(nextKey) &&
-          Boolean(lastTrackKeyRef.current) &&
-          nextKey !== lastTrackKeyRef.current;
-
-        if (isLiveTransition) {
-          setJustChanged(true);
-          setTimeout(() => setJustChanged(false), 3000);
-
-          // Auto-calibrate stream/feed lag when we actively polled across the transition
-          const wasActivelyPolling =
-            lastPollOkMsRef.current !== null && clientNow - lastPollOkMsRef.current < 12_000;
-          if (wasActivelyPolling && startMs !== null) {
-            const observedLagMs = correctedNow - startMs;
-            if (observedLagMs >= 5_000 && observedLagMs <= 42_000) {
-              // Aim ~1s below observed publication lag so newly started tracks begin at 0:00-0:01
-              const targetOffset = Math.max(0, observedLagMs - 1_000);
-              updateStreamOffset(targetOffset);
-            }
-          }
-        } else if (startMs !== null) {
-          // Never stall at 0:00 if NPO published faster than our current offset
-          const rawElapsed = correctedNow - startMs;
-          if (rawElapsed >= 0 && rawElapsed < streamOffsetRef.current) {
-            const tightened = Math.max(0, rawElapsed);
-            streamOffsetRef.current = tightened;
-            setStreamOffsetMs(tightened);
-          }
-        }
-
-        if (nextKey) {
-          lastTrackKeyRef.current = nextKey;
-        }
-
-        currentEndMsRef.current = json.current
-          ? parseDutchTimeMs(json.current.endTime)
-          : null;
-
-        lastPollOkMsRef.current = clientNow;
-        setData(json);
-        setLastUpdatedMs(clientNow);
-      } catch {
-        // Keep previous data on transient error
-      } finally {
-        inFlightRef.current = false;
-        setLoading(false);
-      }
-    },
-    [updateStreamOffset]
-  );
 
   // Adaptive polling loop (driven by raw studio endMs so we catch new tracks immediately):
   // - 5s normally during a track
@@ -254,9 +226,76 @@ export function useLiveTop2000() {
     return () => clearInterval(id);
   }, []);
 
+  const streamOffsetMs =
+    playerDelayMs !== null
+      ? Math.max(MIN_STREAM_OFFSET_MS, Math.min(MAX_STREAM_OFFSET_MS, Math.round(playerDelayMs)))
+      : DEFAULT_STREAM_OFFSET_MS;
+
   const correctedNowMs = nowMs + clockOffsetRef.current;
   const activeOffsetMs = syncMode === "stream" ? streamOffsetMs : 0;
   const effectiveNowMs = correctedNowMs - activeOffsetMs;
+
+  // Timeline-accurate active track index:
+  // NPO's studio feed often publishes the next song 12-14s after studio start (and even
+  // earlier when songs overlap), while webstreams/TV lag ~28-30s behind studio.
+  // Hold newly published tracks until effectiveNowMs actually reaches their startTime
+  // so "Nu live" AND "Hierna op de radio" stay synced and never skip the next song early.
+  let activeTrackIdx = 0;
+  if (rawData) {
+    const timeline: LiveTrackItem[] = [];
+    if (rawData.current) timeline.push(rawData.current);
+    if (rawData.history?.length) timeline.push(...rawData.history);
+
+    for (let i = 0; i < timeline.length; i++) {
+      const startMs = parseDutchTimeMs(timeline[i].startTime);
+      if (startMs === null) {
+        activeTrackIdx = i;
+        break;
+      }
+      const leadMs = startMs - effectiveNowMs;
+      if (leadMs <= 0 || leadMs > MAX_FUTURE_HOLD_MS) {
+        activeTrackIdx = i;
+        break;
+      }
+      activeTrackIdx = i + 1;
+    }
+
+    if (timeline.length > 0 && activeTrackIdx >= timeline.length) {
+      activeTrackIdx = timeline.length - 1;
+    }
+  }
+
+  // Keep object references stable across 1s ticks until rawData or activeTrackIdx actually changes
+  const data = useMemo<LiveApiResponse | null>(() => {
+    if (!rawData || activeTrackIdx === 0) return rawData;
+    const timeline: LiveTrackItem[] = [];
+    if (rawData.current) timeline.push(rawData.current);
+    if (rawData.history?.length) timeline.push(...rawData.history);
+    if (timeline.length === 0 || activeTrackIdx >= timeline.length) return rawData;
+
+    return {
+      ...rawData,
+      current: timeline[activeTrackIdx],
+      history: timeline.slice(activeTrackIdx + 1),
+    };
+  }, [rawData, activeTrackIdx]);
+
+  // Trigger "Nu gestart" highlight when the displayed active track advances naturally
+  const displayedTrackKey = getTrackStableKey(data?.current ?? null);
+  useEffect(() => {
+    const modeChanged = prevSyncModeRef.current !== syncMode;
+    prevSyncModeRef.current = syncMode;
+
+    if (!displayedTrackKey) return;
+    const prevKey = prevDisplayedKeyRef.current;
+    prevDisplayedKeyRef.current = displayedTrackKey;
+
+    if (prevKey && prevKey !== displayedTrackKey && !modeChanged) {
+      setJustChanged(true);
+      if (justChangedTimerRef.current) clearTimeout(justChangedTimerRef.current);
+      justChangedTimerRef.current = setTimeout(() => setJustChanged(false), 3000);
+    }
+  }, [displayedTrackKey, syncMode]);
 
   let progressPct = 0;
   let elapsedSec = 0;

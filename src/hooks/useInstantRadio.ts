@@ -5,6 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export type RadioState = "idle" | "loading" | "playing" | "error";
 
 const DEFAULT_STREAM = "https://icecast.omroep.nl/radio2-bb-mp3";
+// Measured Icecast live-edge encoding lag behind studio clock (~8-10s)
+const ICECAST_LIVE_EDGE_LAG_MS = 9_000;
+// Native <audio> fallback plays from start of Icecast's ~22s burst buffer (+ ~9s encoder)
+const NATIVE_STREAM_DELAY_MS = 30_000;
 
 /**
  * Exact byte-level ICY metadata demuxer for Icecast streams.
@@ -94,6 +98,8 @@ class IcyStreamDemuxer {
 interface UseInstantRadioOptions {
   streamUrl?: string;
   onStreamTitleChange?: (streamTitle: string) => void;
+  /** Called with the player's measured audio delay (ms behind studio), or null when stopped */
+  onPlaybackDelayChange?: (delayMs: number | null) => void;
 }
 
 /**
@@ -107,6 +113,7 @@ interface UseInstantRadioOptions {
 export function useInstantRadio({
   streamUrl = DEFAULT_STREAM,
   onStreamTitleChange,
+  onPlaybackDelayChange,
 }: UseInstantRadioOptions = {}) {
   const [audioState, setAudioState] = useState<RadioState>("idle");
   const [isMuted, setIsMuted] = useState(false);
@@ -116,15 +123,34 @@ export function useInstantRadio({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  const delayIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastReportedDelaySecRef = useRef<number | null>(null);
   const isMutedRef = useRef(false);
   const volumeRef = useRef(0.85);
   const onTitleRef = useRef(onStreamTitleChange);
+  const onDelayRef = useRef(onPlaybackDelayChange);
 
   useEffect(() => {
     onTitleRef.current = onStreamTitleChange;
   }, [onStreamTitleChange]);
 
+  useEffect(() => {
+    onDelayRef.current = onPlaybackDelayChange;
+  }, [onPlaybackDelayChange]);
+
+  const reportDelay = useCallback((delayMs: number | null) => {
+    const roundedSec = delayMs === null ? null : Math.round(delayMs / 1000);
+    if (roundedSec === lastReportedDelaySecRef.current) return;
+    lastReportedDelaySecRef.current = roundedSec;
+    onDelayRef.current?.(roundedSec === null ? null : roundedSec * 1000);
+  }, []);
+
   const stopInternal = useCallback(() => {
+    if (delayIntervalRef.current) {
+      clearInterval(delayIntervalRef.current);
+      delayIntervalRef.current = null;
+    }
+    reportDelay(null);
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -139,7 +165,7 @@ export function useInstantRadio({
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-  }, []);
+  }, [reportDelay]);
 
   useEffect(() => {
     const audio = new Audio();
@@ -160,11 +186,13 @@ export function useInstantRadio({
       try {
         await audio.play();
         setAudioState("playing");
+        reportDelay(NATIVE_STREAM_DELAY_MS);
       } catch {
+        reportDelay(null);
         setAudioState("error");
       }
     },
-    []
+    [reportDelay]
   );
 
   const startMseStream = useCallback(
@@ -291,6 +319,22 @@ export function useInstantRadio({
               }
               await audio.play();
               setAudioState("playing");
+
+              // Track true playback delay behind studio (encoder lag + live MSE buffer depth).
+              // Wait 3s for Icecast's ~22s initial burst to finish arriving before sampling so
+              // the reported delay never dips prematurely during startup.
+              const playStartedAt = Date.now();
+              const sampleDelay = () => {
+                if (controller.signal.aborted || mediaSource.readyState !== "open") return;
+                if (Date.now() - playStartedAt < 3_000) return;
+                if (sourceBuffer.buffered.length > 0) {
+                  const liveEdge = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
+                  const bufferAheadMs = Math.max(0, (liveEdge - audio.currentTime) * 1000);
+                  reportDelay(ICECAST_LIVE_EDGE_LAG_MS + bufferAheadMs);
+                }
+              };
+              reportDelay(NATIVE_STREAM_DELAY_MS);
+              delayIntervalRef.current = setInterval(sampleDelay, 2000);
             }
           }
         }
@@ -311,7 +355,7 @@ export function useInstantRadio({
         }, 1200);
       }
     },
-    [startNativeFallback, stopInternal]
+    [reportDelay, startNativeFallback, stopInternal]
   );
 
   const togglePlay = useCallback(() => {

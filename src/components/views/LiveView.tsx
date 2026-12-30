@@ -186,34 +186,86 @@ export function LiveView({
     return { entries2026: list, byRank: map, hourBlocks: blocks };
   }, [songs, yearIndex2026]);
 
-  const matchEntry = (track: LiveTrackItem | null): YearEntry | null => {
+  const matchEntry = (
+    track: LiveTrackItem | null,
+    anchorRank: number | null = null
+  ): YearEntry | null => {
     if (!track) return null;
     if (track.rank && byRank.has(track.rank)) {
       return byRank.get(track.rank)!;
     }
     const tNorm = normalizeForMatch(track.title);
     const aNorm = normalizeForMatch(track.artist);
-    return (
-      entries2026.find((e) => {
+    if (!tNorm) return null;
+
+    const exactTitleMatches = entries2026.filter((e) => {
+      const et = normalizeForMatch(e.song.title);
+      const ea = normalizeForMatch(e.song.artist);
+      return (
+        et === tNorm &&
+        (ea === aNorm || ea.includes(aNorm) || aNorm.includes(ea))
+      );
+    });
+
+    if (exactTitleMatches.length === 1) {
+      return exactTitleMatches[0];
+    }
+
+    if (exactTitleMatches.length > 1) {
+      // Disambiguate duplicate titles (e.g. "One", "Somebody To Love") by exact artist or proximity to countdown
+      const exactArtist = exactTitleMatches.filter(
+        (e) => normalizeForMatch(e.song.artist) === aNorm
+      );
+      const pool = exactArtist.length > 0 ? exactArtist : exactTitleMatches;
+      if (anchorRank !== null) {
+        return [...pool].sort(
+          (a, b) => Math.abs(a.rank - anchorRank) - Math.abs(b.rank - anchorRank)
+        )[0];
+      }
+      return pool[0];
+    }
+
+    // Fallback for minor spacing/spelling variations (e.g. "My Hometown" vs "My Home Town")
+    // only within a narrow window right next to the current countdown anchor
+    if (anchorRank !== null) {
+      const tCompact = tNorm.replace(/\s+/g, "");
+      for (let r = anchorRank; r >= Math.max(1, anchorRank - 3); r--) {
+        const e = byRank.get(r);
+        if (!e) continue;
         const et = normalizeForMatch(e.song.title);
+        const etCompact = et.replace(/\s+/g, "");
         const ea = normalizeForMatch(e.song.artist);
-        return (
-          et === tNorm &&
-          (ea === aNorm || ea.includes(aNorm) || aNorm.includes(ea))
-        );
-      }) || null
-    );
+        const artistMatches = ea === aNorm || ea.includes(aNorm) || aNorm.includes(ea);
+        const titleClose =
+          et.includes(tNorm) ||
+          tNorm.includes(et) ||
+          etCompact === tCompact ||
+          etCompact.includes(tCompact) ||
+          tCompact.includes(etCompact);
+        if (artistMatches && titleClose) return e;
+      }
+    }
+
+    return null;
   };
 
   const currentTrack = liveData?.current || null;
-  const currentEntry = matchEntry(currentTrack);
-  // Fall back to latest ranked track in history if current track is a non-Top-2000 item/jingle
-  const lastRankedHistory = useMemo(
-    () => (liveData?.history || []).find((t) => t.rank !== null) || null,
-    [liveData?.history]
-  );
-  const currentRank =
-    currentTrack?.rank ?? currentEntry?.rank ?? lastRankedHistory?.rank ?? null;
+  // Find latest ranked track in history (checking both explicit #rank and title/artist match)
+  const lastRankedHistoryRank = useMemo(() => {
+    for (const item of liveData?.history || []) {
+      if (item.rank !== null) return item.rank;
+      const matched = matchEntry(item);
+      if (matched) return matched.rank;
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveData?.history, entries2026, byRank]);
+
+  const currentEntry = matchEntry(currentTrack, lastRankedHistoryRank);
+  // Rank of the actual track playing right now (null during non-Top-2000 items/jingles)
+  const currentTrackRank = currentTrack?.rank ?? currentEntry?.rank ?? null;
+  // Countdown anchor rank (falls back to latest ranked history track during jingles/non-list tracks)
+  const currentRank = currentTrackRank ?? lastRankedHistoryRank;
 
   // Short-term upcoming: next 8 songs counting down toward #1
   const shortTermUpcoming = useMemo(() => {
@@ -576,9 +628,9 @@ export function LiveView({
 
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    {currentRank && (
+                    {currentTrackRank && (
                       <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--accent)] tabular-nums">
-                        #{currentRank}
+                        #{currentTrackRank}
                       </span>
                     )}
                     {currentEntry && (
@@ -892,7 +944,7 @@ export function LiveView({
           ) : (
             <div className="divide-y divide-[var(--border)]">
               {shortTermHistory.map((item, idx) => {
-                const entry = matchEntry(item);
+                const entry = matchEntry(item, currentRank);
                 const clock = formatClockHHMM(item.startTime);
                 return (
                   <div

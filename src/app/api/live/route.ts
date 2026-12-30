@@ -72,15 +72,26 @@ function parseNpoTrack(raw: RawNpoTrack): LiveTrackItem {
   };
 }
 
+function parseDutchTimeMs(ts: string): number {
+  if (!ts) return 0;
+  const normalized = ts.includes("+") || ts.endsWith("Z") ? ts : `${ts}+01:00`;
+  const ms = Date.parse(normalized);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 /**
- * Deduplicate consecutive/duplicate NPO playout pushes (e.g. same track pushed twice 1s apart).
+ * Sort newest-first by startTime (stable on ties) and deduplicate consecutive/duplicate
+ * NPO playout pushes (e.g. same track pushed twice 1s apart).
  * Keeps the first (newest) entry while preserving any non-null imageUrl/spotifyUrl.
  */
 function deduplicateTracks(tracks: LiveTrackItem[]): LiveTrackItem[] {
+  const ordered = [...tracks].sort(
+    (a, b) => parseDutchTimeMs(b.startTime) - parseDutchTimeMs(a.startTime)
+  );
   const result: LiveTrackItem[] = [];
   const seenKeys = new Map<string, number>();
 
-  for (const t of tracks) {
+  for (const t of ordered) {
     const key = t.rank
       ? `rank:${t.rank}`
       : `txt:${normalizeKeyPart(t.artist)}|${normalizeKeyPart(t.title)}`;
@@ -212,8 +223,12 @@ export async function GET(request: Request) {
       "Cache-Control": "no-cache",
     };
 
+    // Cache-bust NPO's edge CDN (which caches bare /api/tracks for s-maxage=15 across nodes
+    // and otherwise flip-flops backwards between old/new tracks for ~15s after every song change)
+    const tracksUrl = `${TRACKS_URL}?t=${Date.now()}`;
+
     const [tracksRes, rawBroadcasts] = await Promise.all([
-      fetch(TRACKS_URL, { headers, cache: "no-store" }),
+      fetch(tracksUrl, { headers, cache: "no-store" }),
       fetchBroadcastsCached(headers),
     ]);
 
@@ -226,10 +241,14 @@ export async function GET(request: Request) {
     const current = parsedTracks[0] || null;
     const history = parsedTracks.slice(1, 35);
 
-    // Enrich missing current track cover art via Spotify oEmbed if available
-    if (current && !current.imageUrl && current.spotifyUrl) {
-      current.imageUrl = await resolveSpotifyCover(current.spotifyUrl);
-    }
+    // Enrich missing cover art for the top 2 tracks (track[1] may still be active in Stream mode)
+    await Promise.all(
+      parsedTracks.slice(0, 2).map(async (track) => {
+        if (!track.imageUrl && track.spotifyUrl) {
+          track.imageUrl = await resolveSpotifyCover(track.spotifyUrl);
+        }
+      })
+    );
 
     const { current: broadcast, next: nextBroadcast } = pickBroadcasts(rawBroadcasts);
 
@@ -249,7 +268,7 @@ export async function GET(request: Request) {
       headers: {
         "Cache-Control": isFresh
           ? "no-store, no-cache, must-revalidate"
-          : "public, s-maxage=2, stale-while-revalidate=2",
+          : "public, s-maxage=2",
       },
     });
   } catch (err) {

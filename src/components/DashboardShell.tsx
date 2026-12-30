@@ -94,16 +94,19 @@ export function DashboardShell() {
     setDetailStack([]);
   }, []);
 
-  // Live Top 2000 feed with adaptive turbo-polling + server clock sync
-  const live = useLiveTop2000();
+  const [playerDelayMs, setPlayerDelayMs] = useState<number | null>(null);
+
+  // Live Top 2000 feed with adaptive turbo-polling + timeline-accurate Stream/FM sync
+  const live = useLiveTop2000({ playerDelayMs });
   const refreshLive = live.refresh;
 
-  // Trigger immediate fresh API sync whenever Icecast inline ICY StreamTitle changes
+  // Pre-fetch fresh API data whenever Icecast inline ICY StreamTitle changes;
+  // useLiveTop2000 holds the UI transition until effectiveNowMs reaches the track's startTime.
   const handleStreamTitleChange = useCallback(() => {
     void refreshLive(true);
-    // Short burst follow-ups in case NPO's REST track feed lags Icecast by a few seconds
-    setTimeout(() => void refreshLive(true), 2000);
-    setTimeout(() => void refreshLive(true), 5500);
+    // Short burst follow-ups because NPO's REST track feed publishes ~3-6s after Icecast ICY
+    setTimeout(() => void refreshLive(true), 3000);
+    setTimeout(() => void refreshLive(true), 6500);
   }, [refreshLive]);
 
   const {
@@ -116,6 +119,7 @@ export function DashboardShell() {
   } = useInstantRadio({
     streamUrl: live.data?.streamUrl || "https://icecast.omroep.nl/radio2-bb-mp3",
     onStreamTitleChange: handleStreamTitleChange,
+    onPlaybackDelayChange: setPlayerDelayMs,
   });
 
   useEffect(() => {
