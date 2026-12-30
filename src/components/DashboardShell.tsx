@@ -367,6 +367,7 @@ export function DashboardShell() {
             syncMode={live.syncMode}
             onSetSyncMode={live.setSyncMode}
             streamOffsetSec={live.streamOffsetSec}
+            effectiveNowMs={live.effectiveNowMs}
             progressPct={live.progressPct}
             elapsedSec={live.elapsedSec}
             totalSec={live.totalSec}

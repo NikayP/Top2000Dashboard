@@ -302,6 +302,7 @@ export function useLiveTop2000() {
     syncMode,
     setSyncMode,
     streamOffsetSec: Math.round(streamOffsetMs / 1000),
+    effectiveNowMs,
     progressPct,
     elapsedSec,
     totalSec,

@@ -48,6 +48,7 @@ interface LiveViewProps {
   syncMode: LiveSyncMode;
   onSetSyncMode: (mode: LiveSyncMode) => void;
   streamOffsetSec: number;
+  effectiveNowMs: number;
   progressPct: number;
   elapsedSec: number;
   totalSec: number;
@@ -67,8 +68,9 @@ interface LiveViewProps {
 }
 
 const SHORT_TERM_COUNT = 8;
-const DEFAULT_TRACK_STEP_MS = 250_000; // ~4m10s average track + transition
-const HOUR_NEWS_GAP_MS = 420_000; // ~7m NOS Journaal & commercials at :57-:04
+const MIN_TRACK_STEP_MS = 175_000; // 2m55s minimum average spacing
+const MAX_TRACK_STEP_MS = 460_000; // 7m40s maximum average spacing
+const HOUR_START_OFFSET_MS = 4.5 * 60_000; // NPO starts music around HH:04:30 after NOS Journaal
 
 function normalizeForMatch(s: string): string {
   return s
@@ -81,8 +83,22 @@ function normalizeForMatch(s: string): string {
     .trim();
 }
 
+function formatHourRange(hour: string): string {
+  return hour.replace(" uur", "").replace("-0:00", "-00:00");
+}
+
+function parseHourBlockStartMs(day: string | null, hour: string | null): number | null {
+  if (!day || !hour) return null;
+  const m = hour.match(/^(\d{1,2}):00/);
+  if (!m) return null;
+  const hh = String(Number(m[1])).padStart(2, "0");
+  const ms = Date.parse(`${day}T${hh}:00:00+01:00`);
+  return Number.isNaN(ms) ? null : ms;
+}
+
 function formatEpochDutchHHMM(epochMs: number): string {
-  const d = new Date(epochMs + 3_600_000); // CET (+01:00)
+  // Round to nearest minute in CET (+01:00) to avoid jerky 5-minute truncation jumps
+  const d = new Date(epochMs + 3_600_000 + 30_000);
   const hh = String(d.getUTCHours()).padStart(2, "0");
   const mm = String(d.getUTCMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
@@ -126,6 +142,7 @@ export function LiveView({
   syncMode,
   onSetSyncMode,
   streamOffsetSec,
+  effectiveNowMs,
   progressPct,
   elapsedSec,
   totalSec,
@@ -149,12 +166,23 @@ export function LiveView({
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [selectedHour, setSelectedHour] = useState<string>("all");
 
-  // Index 2026 entries by rank for instant O(1) lookup
-  const { entries2026, byRank } = useMemo(() => {
+  // Index 2026 entries by rank and hour block for instant O(1) lookup & accurate hour-anchored ETAs
+  const { entries2026, byRank, hourBlocks } = useMemo(() => {
     const list = getYearEntries(songs, yearIndex2026);
     const map = new Map<number, YearEntry>();
-    for (const e of list) map.set(e.rank, e);
-    return { entries2026: list, byRank: map };
+    const blocks = new Map<string, number[]>();
+    for (const e of list) {
+      map.set(e.rank, e);
+      if (e.song.day2026 && e.song.hour2026) {
+        const key = `${e.song.day2026}|${e.song.hour2026}`;
+        if (!blocks.has(key)) blocks.set(key, []);
+        blocks.get(key)!.push(e.rank);
+      }
+    }
+    for (const ranks of blocks.values()) {
+      ranks.sort((a, b) => b - a); // countdown order inside each hour
+    }
+    return { entries2026: list, byRank: map, hourBlocks: blocks };
   }, [songs, yearIndex2026]);
 
   const matchEntry = (track: LiveTrackItem | null): YearEntry | null => {
@@ -178,9 +206,15 @@ export function LiveView({
 
   const currentTrack = liveData?.current || null;
   const currentEntry = matchEntry(currentTrack);
-  const currentRank = currentTrack?.rank ?? currentEntry?.rank ?? null;
+  // Fall back to latest ranked track in history if current track is a non-Top-2000 item/jingle
+  const lastRankedHistory = useMemo(
+    () => (liveData?.history || []).find((t) => t.rank !== null) || null,
+    [liveData?.history]
+  );
+  const currentRank =
+    currentTrack?.rank ?? currentEntry?.rank ?? lastRankedHistory?.rank ?? null;
 
-  // Short-term upcoming: next 8 songs counting down toward #1 with live minute-level ETA
+  // Short-term upcoming: next 8 songs counting down toward #1
   const shortTermUpcoming = useMemo(() => {
     if (!currentRank) return [];
     const list: YearEntry[] = [];
@@ -191,33 +225,67 @@ export function LiveView({
     return list;
   }, [currentRank, byRank]);
 
+  // Bucket clock to 30s so ETAs never show times in the past without churning every second
+  const nowBucketMs = Math.floor(effectiveNowMs / 30_000) * 30_000;
+
+  // Hour-anchored ETA calculation:
+  // - Remaining songs in the current hour distribute smoothly from current track's endTime to HH:58
+  // - Future hour blocks anchor cleanly to HH:04:30 (after NOS Journaal) and scale by that hour's song count (7..16)
   const upcomingEtaByRank = useMemo(() => {
     const map = new Map<number, string>();
     const baseEndMs = currentTrack ? parseDutchTimeMs(currentTrack.endTime) : null;
-    if (!baseEndMs || shortTermUpcoming.length === 0) return map;
+    if (!baseEndMs || !currentRank || shortTermUpcoming.length === 0) return map;
 
-    const offsetMs = syncMode === "stream" ? streamOffsetSec * 1000 : 0;
-    let cursorMs = baseEndMs + offsetMs;
+    const curBlockEntry = currentEntry || byRank.get(currentRank) || null;
+    const curHourKey =
+      curBlockEntry?.song.day2026 && curBlockEntry?.song.hour2026
+        ? `${curBlockEntry.song.day2026}|${curBlockEntry.song.hour2026}`
+        : null;
+
+    const anchorMs = Math.max(baseEndMs + 10_000, nowBucketMs);
+    let prevEtaMs = 0;
 
     for (let i = 0; i < shortTermUpcoming.length; i++) {
       const item = shortTermUpcoming[i];
-      const prevHour = i === 0 ? currentEntry?.song.hour2026 : shortTermUpcoming[i - 1].song.hour2026;
-      const crossedHourBlock = prevHour && item.song.hour2026 && prevHour !== item.song.hour2026;
+      const itemDay = item.song.day2026;
+      const itemHour = item.song.hour2026;
+      const itemKey = itemDay && itemHour ? `${itemDay}|${itemHour}` : null;
+      const blockRanks = itemKey ? hourBlocks.get(itemKey) : undefined;
+      const hStart = parseHourBlockStartMs(itemDay, itemHour);
 
-      if (i > 0) {
-        cursorMs += DEFAULT_TRACK_STEP_MS;
+      let etaMs: number;
+      if (itemKey && blockRanks && hStart !== null) {
+        const isFinalDec31Hour = itemDay === "2026-12-31" && Boolean(itemHour?.startsWith("23:"));
+        const hEnd = hStart + (isFinalDec31Hour ? 60 : 58) * 60_000;
+
+        if (itemKey === curHourKey) {
+          const remainingInHour = blockRanks.filter((r) => r < currentRank);
+          const idxInRemaining = Math.max(0, remainingInHour.indexOf(item.rank));
+          const stepMs = Math.max(
+            MIN_TRACK_STEP_MS,
+            Math.min(MAX_TRACK_STEP_MS, (hEnd - anchorMs) / Math.max(1, remainingInHour.length))
+          );
+          etaMs = anchorMs + idxInRemaining * stepMs;
+        } else {
+          const scheduledStart = hStart + HOUR_START_OFFSET_MS;
+          const blockStart = Math.max(scheduledStart, anchorMs);
+          const idxInBlock = Math.max(0, blockRanks.indexOf(item.rank));
+          const stepMs = (hEnd - scheduledStart) / Math.max(1, blockRanks.length);
+          etaMs = blockStart + idxInBlock * stepMs;
+        }
       } else {
-        cursorMs += 10_000; // brief DJ transition
+        etaMs = prevEtaMs ? prevEtaMs + 250_000 : anchorMs;
       }
 
-      if (crossedHourBlock) {
-        cursorMs += HOUR_NEWS_GAP_MS;
+      if (prevEtaMs > 0 && etaMs < prevEtaMs + 120_000) {
+        etaMs = prevEtaMs + 120_000;
       }
-
-      map.set(item.rank, formatEpochDutchHHMM(cursorMs));
+      prevEtaMs = etaMs;
+      map.set(item.rank, formatEpochDutchHHMM(etaMs));
     }
+
     return map;
-  }, [currentTrack, currentEntry, shortTermUpcoming, syncMode, streamOffsetSec]);
+  }, [currentTrack, currentEntry, currentRank, shortTermUpcoming, byRank, hourBlocks, nowBucketMs]);
 
   const nextEntry = shortTermUpcoming[0] || null;
 
@@ -723,7 +791,7 @@ export function LiveView({
             </div>
             {shortTermUpcoming[0]?.song.hour2026 && (
               <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                {shortTermUpcoming[0].song.hour2026.replace(" uur", "")}
+                {formatHourRange(shortTermUpcoming[0].song.hour2026)}
               </span>
             )}
           </div>
