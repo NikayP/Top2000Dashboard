@@ -29,6 +29,7 @@ import type {
   YearEntry,
 } from "@/lib/types";
 import { getYearEntries } from "@/lib/analytics";
+import { getRankYAxisConfig } from "@/lib/rankAxis";
 import {
   formatClockHHMM,
   getTrackStableKey,
@@ -359,6 +360,11 @@ export function LiveView({
       positie: currentEntry.song.ranks[idx],
     }));
   }, [currentEntry, years]);
+
+  const currentYAxis = useMemo(
+    () => getRankYAxisConfig(currentEntry ? currentEntry.song.ranks : []),
+    [currentEntry]
+  );
 
   const playedCount = currentRank ? 2000 - currentRank + 1 : 0;
   const listProgressPct = currentRank ? ((playedCount / 2000) * 100).toFixed(1) : "0.0";
@@ -707,8 +713,8 @@ export function LiveView({
                       />
                       <YAxis
                         reversed
-                        domain={[1, 2000]}
-                        ticks={[1, 500, 1000, 1500, 2000]}
+                        domain={currentYAxis.domain}
+                        ticks={currentYAxis.ticks}
                         interval={0}
                         tickFormatter={(v) => `#${v}`}
                         tick={{ fontSize: 10, fill: "var(--text-muted)" }}

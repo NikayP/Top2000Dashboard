@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import type { Song } from "@/lib/types";
+import { getRankYAxisConfig } from "@/lib/rankAxis";
 import { ChartTooltip } from "./ui/ChartTooltip";
 
 interface SongDrawerProps {
@@ -46,6 +47,8 @@ export function SongDrawer({
     year: y,
     positie: song.ranks[idx],
   }));
+
+  const yAxis = getRankYAxisConfig(song.ranks);
 
   const current2026 = song.ranks[years.length - 1];
 
@@ -187,8 +190,8 @@ export function SongDrawer({
                   />
                   <YAxis
                     reversed
-                    domain={[1, 2000]}
-                    ticks={[1, 500, 1000, 1500, 2000]}
+                    domain={yAxis.domain}
+                    ticks={yAxis.ticks}
                     interval={0}
                     tick={{ fontSize: 11, fill: "var(--text-muted)" }}
                     tickLine={false}

@@ -13,6 +13,7 @@ import {
 import { Plus, Search, X } from "lucide-react";
 import type { Song } from "@/lib/types";
 import { getYearEntries } from "@/lib/analytics";
+import { getRankYAxisConfig } from "@/lib/rankAxis";
 import { Sparkline } from "@/components/ui/Sparkline";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ChartTooltip } from "@/components/ui/ChartTooltip";
@@ -105,6 +106,11 @@ export function TrendsView({
     });
   }, [years, comparedSongs]);
 
+  const yAxis = useMemo(
+    () => getRankYAxisConfig(comparedSongs.flatMap((s) => s.ranks)),
+    [comparedSongs]
+  );
+
   return (
     <div className="space-y-8">
       {/* Header */}
@@ -125,7 +131,7 @@ export function TrendsView({
               Koersvergelijker per nummer (1999–2026)
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              Vergelijk tot 5 nummers op een geïnverteerde ranglijst-as (#1 bovenaan).
+              Vergelijk tot 5 nummers op een automatisch schalende ranglijst-as (hoogste positie bovenaan).
             </p>
           </div>
           {comparedSongs.length < 5 && (
@@ -209,8 +215,8 @@ export function TrendsView({
               />
               <YAxis
                 reversed
-                domain={[1, 2000]}
-                ticks={[1, 500, 1000, 1500, 2000]}
+                domain={yAxis.domain}
+                ticks={yAxis.ticks}
                 interval={0}
                 tickFormatter={(v) => `#${v}`}
                 tick={{ fontSize: 11, fill: "var(--text-muted)" }}
