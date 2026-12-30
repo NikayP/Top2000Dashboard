@@ -166,7 +166,7 @@ export function OverzichtView({
               selectedYearIndex === 0
                 ? "Eerste editie (1999)"
                 : `${leavers.length} verlaters t.o.v. ${years[selectedYearIndex - 1]}`,
-            onClick: () => onNavigateTab("mutaties"),
+            onClick: () => onNavigateTab("editie"),
           },
           {
             label: "Snelste stijger",
@@ -461,10 +461,10 @@ export function OverzichtView({
               Hoogste nieuwkomers
             </h3>
             <button
-              onClick={() => onNavigateTab("mutaties")}
+              onClick={() => onNavigateTab("editie")}
               className="text-xs font-medium text-[var(--text-muted)] transition hover:text-[var(--text)]"
             >
-              Mutaties →
+              De Lijst →
             </button>
           </div>
           <div className="divide-y divide-[var(--border)]">

@@ -76,7 +76,7 @@ export interface ArtistRow {
   songs: { song: Song; rank: number; delta: number | null; status: EntryStatus }[];
 }
 
-export type TabId = "live" | "overzicht" | "editie" | "artiesten" | "trends" | "mutaties" | "dna";
+export type TabId = "live" | "overzicht" | "editie" | "artiesten" | "trends" | "correlaties" | "dna";
 
 export interface LiveTrackItem {
   rank: number | null;

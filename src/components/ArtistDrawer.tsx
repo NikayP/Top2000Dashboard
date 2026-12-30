@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo } from "react";
-import { Globe, Music2, X } from "lucide-react";
+import { Activity, Globe, Music2, X } from "lucide-react";
 import {
   Area,
   AreaChart,
@@ -24,6 +24,7 @@ interface ArtistDrawerProps {
   includeCollabs: boolean;
   onClose: () => void;
   onSelectSong: (song: Song) => void;
+  onCorrelateArtist: (artist: string) => void;
 }
 
 export function ArtistDrawer({
@@ -34,6 +35,7 @@ export function ArtistDrawer({
   includeCollabs,
   onClose,
   onSelectSong,
+  onCorrelateArtist,
 }: ArtistDrawerProps) {
   useEffect(() => {
     if (!artistName) return;
@@ -148,9 +150,18 @@ export function ArtistDrawer({
 
           {/* Count per year chart */}
           <div>
-            <h3 className="mb-3 text-sm font-semibold text-[var(--text)]">
-              Aantal noteringen per jaar (1999–2026)
-            </h3>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[var(--text)]">
+                Aantal noteringen per jaar (1999–2026)
+              </h3>
+              <button
+                onClick={() => onCorrelateArtist(artistName)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+              >
+                <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Correlaties
+              </button>
+            </div>
             <div className="h-48 w-full rounded-2xl border border-[var(--border)] bg-[var(--canvas)]/60 p-3">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={timeline} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>

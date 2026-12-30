@@ -294,35 +294,6 @@ export function getArtistTimeline(
   });
 }
 
-export function getMutationHistory(songs: Song[], years: number[]) {
-  return years.slice(1).map((year, i) => {
-    const idx = i + 1;
-    let newcomers = 0;
-    let reentries = 0;
-    let leavers = 0;
-
-    for (const song of songs) {
-      const curr = song.ranks[idx];
-      const prev = song.ranks[idx - 1];
-      if (curr !== null && prev === null) {
-        let seenBefore = false;
-        for (let k = 0; k < idx - 1; k++) {
-          if (song.ranks[k] !== null) {
-            seenBefore = true;
-            break;
-          }
-        }
-        if (seenBefore) reentries++;
-        else newcomers++;
-      } else if (curr === null && prev !== null) {
-        leavers++;
-      }
-    }
-
-    return { year, newcomers, reentries, leavers, totalNew: newcomers + reentries };
-  });
-}
-
 export function getDecadeEvolution(songs: Song[], years: number[]) {
   const decades = [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020];
   return years.map((year, idx) => {

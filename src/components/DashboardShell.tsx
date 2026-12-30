@@ -12,7 +12,7 @@ import { OverzichtView } from "@/components/views/OverzichtView";
 import { EditieView } from "@/components/views/EditieView";
 import { ArtiestenView } from "@/components/views/ArtiestenView";
 import { TrendsView } from "@/components/views/TrendsView";
-import { MutatiesView } from "@/components/views/MutatiesView";
+import { CorrelatiesView } from "@/components/views/CorrelatiesView";
 import { DnaView } from "@/components/views/DnaView";
 import { SearchModal } from "@/components/SearchModal";
 import { SongDrawer } from "@/components/SongDrawer";
@@ -24,7 +24,7 @@ const TABS: { id: TabId; label: string; isLive?: boolean }[] = [
   { id: "editie", label: "De Lijst" },
   { id: "artiesten", label: "Artiesten" },
   { id: "trends", label: "Trends" },
-  { id: "mutaties", label: "Mutaties" },
+  { id: "correlaties", label: "Correlaties" },
   { id: "dna", label: "DNA & Herkomst" },
 ];
 
@@ -43,6 +43,8 @@ export function DashboardShell() {
   const [selectedSong, setSelectedSong] = useState<Song | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [comparedIds, setComparedIds] = useState<number[]>([]);
+  const [correlateSong, setCorrelateSong] = useState<Song | null>(null);
+  const [correlateArtist, setCorrelateArtist] = useState<string | null>(null);
 
   // Live Top 2000 feed with adaptive turbo-polling + server clock sync
   const live = useLiveTop2000();
@@ -136,6 +138,43 @@ export function DashboardShell() {
 
   const songs = useMemo(() => (dataset ? hydrateSongs(dataset) : []), [dataset]);
 
+  // Match the currently playing Top 2000 track (or last ranked track during news/jingles) to a Song
+  const liveMatchedSong = useMemo(() => {
+    if (songs.length === 0) return null;
+    const yearIdx = dataset ? dataset.meta.years.length - 1 : 27;
+    const candidate =
+      live.data?.current?.rank
+        ? live.data.current
+        : (live.data?.history || []).find((t) => t.rank !== null) || live.data?.current || null;
+    if (!candidate) return null;
+
+    if (candidate.rank) {
+      const byRank = songs.find((s) => s.ranks[yearIdx] === candidate.rank);
+      if (byRank) return byRank;
+    }
+
+    const norm = (str: string) =>
+      str
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/\([^)]*\)/g, " ")
+        .replace(/\b(en|and)\b/g, "&")
+        .replace(/[^a-z0-9&]+/g, " ")
+        .trim();
+
+    const tNorm = norm(candidate.title);
+    const aNorm = norm(candidate.artist);
+    return (
+      songs.find((s) => {
+        if (s.ranks[yearIdx] === null) return false;
+        const st = norm(s.title);
+        const sa = norm(s.artist);
+        return st === tNorm && (sa === aNorm || sa.includes(aNorm) || aNorm.includes(sa));
+      }) || null
+    );
+  }, [songs, dataset, live.data?.current, live.data?.history]);
+
   useEffect(() => {
     if (songs.length === 0 || comparedIds.length > 0) return;
     const defaults = [
@@ -181,6 +220,20 @@ export function DashboardShell() {
     });
     setSelectedSong(null);
     setActiveTab("trends");
+  };
+
+  const handleCorrelateSongFromDrawer = (song: Song) => {
+    setCorrelateSong(song);
+    setCorrelateArtist(null);
+    setSelectedSong(null);
+    setActiveTab("correlaties");
+  };
+
+  const handleCorrelateArtistFromDrawer = (artist: string) => {
+    setCorrelateSong(null);
+    setCorrelateArtist(artist);
+    setSelectedArtist(null);
+    setActiveTab("correlaties");
   };
 
   if (error) {
@@ -434,11 +487,16 @@ export function DashboardShell() {
           />
         )}
 
-        {activeTab === "mutaties" && (
-          <MutatiesView
+        {activeTab === "correlaties" && (
+          <CorrelatiesView
             songs={songs}
             years={years}
             selectedYearIndex={selectedYearIndex}
+            countryNames={countryNames}
+            includeCollabs={includeCollabs}
+            liveSong={liveMatchedSong}
+            initialSong={correlateSong}
+            initialArtist={correlateArtist}
             onSelectSong={setSelectedSong}
             onSelectArtist={setSelectedArtist}
           />
@@ -485,6 +543,7 @@ export function DashboardShell() {
           setSelectedArtist(a);
         }}
         onCompareSong={handleCompareFromDrawer}
+        onCorrelateSong={handleCorrelateSongFromDrawer}
       />
 
       {/* Artist Detail Drawer */}
@@ -499,6 +558,7 @@ export function DashboardShell() {
           setSelectedArtist(null);
           setSelectedSong(s);
         }}
+        onCorrelateArtist={handleCorrelateArtistFromDrawer}
       />
     </div>
   );

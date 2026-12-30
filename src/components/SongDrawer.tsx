@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect } from "react";
-import { Calendar, Globe, Languages, Radio, TrendingUp, X } from "lucide-react";
+import { Activity, Calendar, Globe, Languages, Radio, TrendingUp, X } from "lucide-react";
 import {
   CartesianGrid,
   Line,
@@ -22,6 +22,7 @@ interface SongDrawerProps {
   onClose: () => void;
   onSelectArtist: (artist: string) => void;
   onCompareSong: (song: Song) => void;
+  onCorrelateSong: (song: Song) => void;
 }
 
 export function SongDrawer({
@@ -31,6 +32,7 @@ export function SongDrawer({
   onClose,
   onSelectArtist,
   onCompareSong,
+  onCorrelateSong,
 }: SongDrawerProps) {
   useEffect(() => {
     if (!song) return;
@@ -162,17 +164,26 @@ export function SongDrawer({
 
           {/* Rank trajectory chart */}
           <div>
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[var(--text)]">
                 Koersverloop (1999–2026)
               </h3>
-              <button
-                onClick={() => onCompareSong(song)}
-                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
-              >
-                <TrendingUp className="h-3.5 w-3.5" />
-                Vergelijk in Trends
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => onCorrelateSong(song)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                >
+                  <Activity className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  Correlaties
+                </button>
+                <button
+                  onClick={() => onCompareSong(song)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]"
+                >
+                  <TrendingUp className="h-3.5 w-3.5" />
+                  Vergelijk
+                </button>
+              </div>
             </div>
             <div className="h-56 w-full rounded-2xl border border-[var(--border)] bg-[var(--canvas)]/60 p-3">
               <ResponsiveContainer width="100%" height="100%">
