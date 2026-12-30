@@ -21,6 +21,8 @@ export type BetweenTracksReason = "none" | "dj" | "news";
 export interface UseLiveTop2000Options {
   /** Measured audio delay (ms behind studio) when the built-in radio player is actively playing */
   playerDelayMs?: number | null;
+  /** Optional dev-only simulated live feed override */
+  simulatedData?: LiveApiResponse | null;
 }
 
 /** Parse NPO local Dutch timestamp (e.g. "2026-12-29T14:47:36") into epoch ms (CET = +01:00 in December) */
@@ -54,7 +56,10 @@ function getDutchMinute(epochMs: number): number {
   return d.getUTCMinutes();
 }
 
-export function useLiveTop2000({ playerDelayMs = null }: UseLiveTop2000Options = {}) {
+export function useLiveTop2000({
+  playerDelayMs = null,
+  simulatedData = null,
+}: UseLiveTop2000Options = {}) {
   const [rawData, setRawData] = useState<LiveApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -235,16 +240,18 @@ export function useLiveTop2000({ playerDelayMs = null }: UseLiveTop2000Options =
   const activeOffsetMs = syncMode === "stream" ? streamOffsetMs : 0;
   const effectiveNowMs = correctedNowMs - activeOffsetMs;
 
+  const sourceRawData = simulatedData ?? rawData;
+
   // Timeline-accurate active track index:
   // NPO's studio feed often publishes the next song 12-14s after studio start (and even
   // earlier when songs overlap), while webstreams/TV lag ~28-30s behind studio.
   // Hold newly published tracks until effectiveNowMs actually reaches their startTime
   // so "Nu live" AND "Hierna op de radio" stay synced and never skip the next song early.
   let activeTrackIdx = 0;
-  if (rawData) {
+  if (sourceRawData) {
     const timeline: LiveTrackItem[] = [];
-    if (rawData.current) timeline.push(rawData.current);
-    if (rawData.history?.length) timeline.push(...rawData.history);
+    if (sourceRawData.current) timeline.push(sourceRawData.current);
+    if (sourceRawData.history?.length) timeline.push(...sourceRawData.history);
 
     for (let i = 0; i < timeline.length; i++) {
       const startMs = parseDutchTimeMs(timeline[i].startTime);
@@ -265,20 +272,20 @@ export function useLiveTop2000({ playerDelayMs = null }: UseLiveTop2000Options =
     }
   }
 
-  // Keep object references stable across 1s ticks until rawData or activeTrackIdx actually changes
+  // Keep object references stable across 1s ticks until sourceRawData or activeTrackIdx actually changes
   const data = useMemo<LiveApiResponse | null>(() => {
-    if (!rawData || activeTrackIdx === 0) return rawData;
+    if (!sourceRawData || activeTrackIdx === 0) return sourceRawData;
     const timeline: LiveTrackItem[] = [];
-    if (rawData.current) timeline.push(rawData.current);
-    if (rawData.history?.length) timeline.push(...rawData.history);
-    if (timeline.length === 0 || activeTrackIdx >= timeline.length) return rawData;
+    if (sourceRawData.current) timeline.push(sourceRawData.current);
+    if (sourceRawData.history?.length) timeline.push(...sourceRawData.history);
+    if (timeline.length === 0 || activeTrackIdx >= timeline.length) return sourceRawData;
 
     return {
-      ...rawData,
+      ...sourceRawData,
       current: timeline[activeTrackIdx],
       history: timeline.slice(activeTrackIdx + 1),
     };
-  }, [rawData, activeTrackIdx]);
+  }, [sourceRawData, activeTrackIdx]);
 
   // Trigger "Nu gestart" highlight when the displayed active track advances naturally
   const displayedTrackKey = getTrackStableKey(data?.current ?? null);

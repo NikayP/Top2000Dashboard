@@ -1,10 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { ChevronLeft, ChevronRight, Moon, Pause, Play, Search, Sun } from "lucide-react";
-import type { RawDataset, Song, TabId } from "@/lib/types";
+import type { LiveApiResponse, RawDataset, Song, TabId } from "@/lib/types";
 import { hydrateSongs } from "@/lib/analytics";
+import {
+  buildFinaleSimulationData,
+  buildPostMidnightSimulationData,
+  isTop2000Finished,
+  NYE_DISMISSED_STORAGE_KEY,
+} from "@/lib/newYearTrigger";
 import { useLiveTop2000 } from "@/hooks/useLiveTop2000";
 import { useInstantRadio } from "@/hooks/useInstantRadio";
 import { LiveView } from "@/components/views/LiveView";
@@ -18,6 +24,11 @@ import { SearchModal } from "@/components/SearchModal";
 import { DetailModal } from "@/components/DetailModal";
 import { SongModal } from "@/components/SongModal";
 import { ArtistModal } from "@/components/ArtistModal";
+import { NewYearOverlay } from "@/components/NewYearOverlay";
+import {
+  NewYearDevControls,
+  type DevNyeSimMode,
+} from "@/components/NewYearDevControls";
 
 type DetailEntry =
   | { type: "song"; song: Song }
@@ -95,9 +106,14 @@ export function DashboardShell() {
   }, []);
 
   const [playerDelayMs, setPlayerDelayMs] = useState<number | null>(null);
+  const [simulatedLiveData, setSimulatedLiveData] = useState<LiveApiResponse | null>(null);
+  const [devSimMode, setDevSimMode] = useState<DevNyeSimMode>("off");
+  const [nyeOpen, setNyeOpen] = useState(false);
+  const [nyeDismissed, setNyeDismissed] = useState(false);
+  const devQueryHandledRef = useRef(false);
 
   // Live Top 2000 feed with adaptive turbo-polling + timeline-accurate Stream/FM sync
-  const live = useLiveTop2000({ playerDelayMs });
+  const live = useLiveTop2000({ playerDelayMs, simulatedData: simulatedLiveData });
   const refreshLive = live.refresh;
 
   // Pre-fetch fresh API data whenever Icecast inline ICY StreamTitle changes;
@@ -124,6 +140,13 @@ export function DashboardShell() {
 
   useEffect(() => {
     setMounted(true);
+    try {
+      if (window.localStorage.getItem(NYE_DISMISSED_STORAGE_KEY) === "1") {
+        setNyeDismissed(true);
+      }
+    } catch {
+      // Storage unavailable
+    }
   }, []);
 
   // Live browser tab title
@@ -189,6 +212,111 @@ export function DashboardShell() {
   }, []);
 
   const songs = useMemo(() => (dataset ? hydrateSongs(dataset) : []), [dataset]);
+  const latestYearIndex = dataset ? dataset.meta.years.length - 1 : 27;
+
+  const numberOneSong = useMemo(
+    () => songs.find((s) => s.ranks[latestYearIndex] === 1) ?? null,
+    [songs, latestYearIndex]
+  );
+
+  const top2000Finished = useMemo(
+    () =>
+      isTop2000Finished({
+        liveData: live.data,
+        liveLoading: live.loading,
+        effectiveNowMs: live.effectiveNowMs,
+        numberOneSong,
+        isDevSimulation: devSimMode !== "off",
+      }),
+    [live.data, live.loading, live.effectiveNowMs, numberOneSong, devSimMode]
+  );
+
+  // Auto-open Happy New Year overlay once the final song (#1) finishes
+  useEffect(() => {
+    if (top2000Finished && !nyeDismissed && !nyeOpen) {
+      setNyeOpen(true);
+    }
+  }, [top2000Finished, nyeDismissed, nyeOpen]);
+
+  const handleCloseNye = useCallback(() => {
+    setNyeOpen(false);
+    if (top2000Finished) {
+      setNyeDismissed(true);
+      if (devSimMode === "off") {
+        try {
+          window.localStorage.setItem(NYE_DISMISSED_STORAGE_KEY, "1");
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+  }, [top2000Finished, devSimMode]);
+
+  const handleReplayNye = useCallback(() => {
+    setNyeOpen(true);
+  }, []);
+
+  const handleDevSimulateFinale = useCallback(() => {
+    if (process.env.NODE_ENV !== "development") return;
+    setNyeDismissed(false);
+    setNyeOpen(false);
+    setActiveTab("live");
+    setDevSimMode("finale");
+    setSimulatedLiveData(
+      buildFinaleSimulationData(live.effectiveNowMs, songs, latestYearIndex, 10)
+    );
+  }, [live.effectiveNowMs, songs, latestYearIndex]);
+
+  const handleDevSimulatePostMidnight = useCallback(() => {
+    if (process.env.NODE_ENV !== "development") return;
+    setNyeDismissed(false);
+    setActiveTab("live");
+    setDevSimMode("post-midnight");
+    setSimulatedLiveData(
+      buildPostMidnightSimulationData(live.effectiveNowMs, songs, latestYearIndex)
+    );
+  }, [live.effectiveNowMs, songs, latestYearIndex]);
+
+  const handleDevOpenNow = useCallback(() => {
+    if (process.env.NODE_ENV !== "development") return;
+    setNyeOpen(true);
+  }, []);
+
+  const handleDevReset = useCallback(() => {
+    if (process.env.NODE_ENV !== "development") return;
+    setSimulatedLiveData(null);
+    setDevSimMode("off");
+    setNyeOpen(false);
+    setNyeDismissed(false);
+    try {
+      window.localStorage.removeItem(NYE_DISMISSED_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    void refreshLive(true);
+  }, [refreshLive]);
+
+  // Dev-only URL triggers (?devNye=now or ?devNye=finale)
+  useEffect(() => {
+    if (process.env.NODE_ENV !== "development") return;
+    if (devQueryHandledRef.current || songs.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const devNye = params.get("devNye");
+    if (!devNye) return;
+    devQueryHandledRef.current = true;
+
+    if (devNye === "now") {
+      setNyeOpen(true);
+    } else if (devNye === "finale") {
+      setNyeDismissed(false);
+      setNyeOpen(false);
+      setActiveTab("live");
+      setDevSimMode("finale");
+      setSimulatedLiveData(
+        buildFinaleSimulationData(live.effectiveNowMs, songs, latestYearIndex, 10)
+      );
+    }
+  }, [songs, latestYearIndex, live.effectiveNowMs]);
 
   // Match the currently playing Top 2000 track (or last ranked track during news/jingles) to a Song
   const liveMatchedSong = useMemo(() => {
@@ -497,6 +625,8 @@ export function DashboardShell() {
             onSetVolume={handleSetVolume}
             onSelectSong={openSongDetail}
             onSelectArtist={openArtistDetail}
+            isTop2000Finished={top2000Finished}
+            onReplayNewYear={handleReplayNye}
           />
         )}
 
@@ -582,7 +712,7 @@ export function DashboardShell() {
         open={currentDetail !== null}
         onClose={closeDetail}
         onBack={previousDetail ? popDetail : undefined}
-        disableKeyShortcuts={searchOpen}
+        disableKeyShortcuts={searchOpen || nyeOpen}
         labelledBy="detail-modal-title"
       >
         {currentDetail?.type === "song" ? (
@@ -629,6 +759,20 @@ export function DashboardShell() {
           openArtistDetail(a);
         }}
       />
+      {/* Animated Happy New Year Overlay (Red-Green-Black Fireworks) */}
+      <NewYearOverlay open={nyeOpen} onClose={handleCloseNye} />
+
+      {/* Dev-only testing controls (never rendered in production) */}
+      {process.env.NODE_ENV === "development" && (
+        <NewYearDevControls
+          simMode={devSimMode}
+          nyeDismissed={nyeDismissed}
+          onSimulateFinale={handleDevSimulateFinale}
+          onOpenNow={handleDevOpenNow}
+          onSimulatePostMidnight={handleDevSimulatePostMidnight}
+          onReset={handleDevReset}
+        />
+      )}
     </div>
   );
 }

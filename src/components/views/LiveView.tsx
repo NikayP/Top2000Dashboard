@@ -9,6 +9,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Sparkles,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -66,6 +67,8 @@ interface LiveViewProps {
   onSetVolume: (v: number) => void;
   onSelectSong: (song: Song) => void;
   onSelectArtist: (artist: string) => void;
+  isTop2000Finished?: boolean;
+  onReplayNewYear?: () => void;
 }
 
 const SHORT_TERM_COUNT = 8;
@@ -160,6 +163,8 @@ export function LiveView({
   onSetVolume,
   onSelectSong,
   onSelectArtist,
+  isTop2000Finished = false,
+  onReplayNewYear,
 }: LiveViewProps) {
   const yearIndex2026 = years.length - 1;
   const [lookupQuery, setLookupQuery] = useState("");
@@ -565,28 +570,61 @@ export function LiveView({
         </div>
       </div>
 
-      {/* Slim Countdown Progress (integrated without an extra heavy box) */}
-      {currentRank && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-[var(--text-secondary)] tabular-nums">
-              Positie <strong className="font-semibold text-[var(--text)]">#{currentRank}</strong> van 2.000
-            </span>
-            <span className="text-[var(--text-muted)] tabular-nums">
-              {listProgressPct}% gedraaid · nog{" "}
-              <strong className="font-medium text-[var(--text-secondary)]">
-                {remainingCount.toLocaleString("nl-NL")}
-              </strong>{" "}
-              nummers tot #1
-            </span>
-          </div>
-          <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+      {/* Slim Countdown Progress OR Post-Finale New Year Banner */}
+      {isTop2000Finished ? (
+        <div className="surface-card flex flex-col items-start justify-between gap-3 rounded-2xl px-5 py-4 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-3">
             <div
-              className="h-full rounded-full bg-[var(--accent)] transition-all duration-700"
-              style={{ width: `${listProgressPct}%` }}
-            />
+              aria-hidden="true"
+              className="flex h-7 w-1.5 flex-col overflow-hidden rounded-full border border-[var(--border)]"
+            >
+              <span className="flex-1 bg-[#e51d36]" />
+              <span className="flex-1 bg-[#22c55e]" />
+              <span className="flex-1 bg-zinc-950" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-[var(--text)]">
+                Gelukkig 2027! De Top 2000 van 2026 is afgelopen.
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Alle 2.000 nummers zijn gedraaid — bekijk het vuurwerk gerust nog een keer.
+              </p>
+            </div>
           </div>
+          {onReplayNewYear && (
+            <button
+              type="button"
+              onClick={onReplayNewYear}
+              className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-[var(--text)] px-4 text-xs font-medium text-[var(--canvas)] transition hover:opacity-90"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#22c55e]" />
+              Nieuwjaarsscherm opnieuw tonen
+            </button>
+          )}
         </div>
+      ) : (
+        currentRank && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+                Positie <strong className="font-semibold text-[var(--text)]">#{currentRank}</strong> van 2.000
+              </span>
+              <span className="text-[var(--text-muted)] tabular-nums">
+                {listProgressPct}% gedraaid · nog{" "}
+                <strong className="font-medium text-[var(--text-secondary)]">
+                  {remainingCount.toLocaleString("nl-NL")}
+                </strong>{" "}
+                nummers tot #1
+              </span>
+            </div>
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-700"
+                style={{ width: `${listProgressPct}%` }}
+              />
+            </div>
+          </div>
+        )
       )}
 
       {/* Hero Now Playing Card */}
@@ -694,9 +732,11 @@ export function LiveView({
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
                         <span className="inline-flex items-center gap-1.5">
                           <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
-                          {betweenReason === "news"
-                            ? "NOS Journaal & uurwissel — ververst automatisch…"
-                            : "Tussen twee nummers (studio / DJ) — ververst automatisch…"}
+                          {isTop2000Finished
+                            ? "Top 2000 2026 is afgelopen — Gelukkig 2027!"
+                            : betweenReason === "news"
+                              ? "NOS Journaal & uurwissel — ververst automatisch…"
+                              : "Tussen twee nummers (studio / DJ) — ververst automatisch…"}
                         </span>
                         {nextEntry && (
                           <span className="truncate text-[var(--text-muted)] tabular-nums">

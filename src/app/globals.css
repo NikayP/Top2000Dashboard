@@ -141,6 +141,43 @@ body {
   animation: detailSwapIn 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes nyePanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nyeYearPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.82);
+    letter-spacing: 0.08em;
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03);
+    letter-spacing: -0.02em;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    letter-spacing: -0.025em;
+  }
+}
+
+.animate-nye-panel {
+  animation: nyePanelIn 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-nye-year {
+  animation: nyeYearPop 680ms cubic-bezier(0.16, 1, 0.3, 1) 120ms both;
+}
+
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
