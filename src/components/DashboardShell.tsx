@@ -15,8 +15,13 @@ import { TrendsView } from "@/components/views/TrendsView";
 import { CorrelatiesView } from "@/components/views/CorrelatiesView";
 import { DnaView } from "@/components/views/DnaView";
 import { SearchModal } from "@/components/SearchModal";
-import { SongDrawer } from "@/components/SongDrawer";
-import { ArtistDrawer } from "@/components/ArtistDrawer";
+import { DetailModal } from "@/components/DetailModal";
+import { SongModal } from "@/components/SongModal";
+import { ArtistModal } from "@/components/ArtistModal";
+
+type DetailEntry =
+  | { type: "song"; song: Song }
+  | { type: "artist"; artistName: string };
 
 const TABS: { id: TabId; label: string; isLive?: boolean }[] = [
   { id: "live", label: "Nu Live", isLive: true },
@@ -40,11 +45,54 @@ export function DashboardShell() {
   const [includeCollabs, setIncludeCollabs] = useState<boolean>(true);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
 
-  const [selectedSong, setSelectedSong] = useState<Song | null>(null);
-  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
+  const [detailStack, setDetailStack] = useState<DetailEntry[]>([]);
   const [comparedIds, setComparedIds] = useState<number[]>([]);
   const [correlateSong, setCorrelateSong] = useState<Song | null>(null);
   const [correlateArtist, setCorrelateArtist] = useState<string | null>(null);
+
+  const openSongDetail = useCallback((song: Song) => {
+    setDetailStack([{ type: "song", song }]);
+  }, []);
+
+  const openArtistDetail = useCallback((artistName: string) => {
+    setDetailStack([{ type: "artist", artistName }]);
+  }, []);
+
+  const pushSongDetail = useCallback((song: Song) => {
+    setDetailStack((prev) => {
+      const previous = prev[prev.length - 2];
+      if (previous?.type === "song" && previous.song.id === song.id) {
+        return prev.slice(0, -1);
+      }
+      const current = prev[prev.length - 1];
+      if (current?.type === "song" && current.song.id === song.id) {
+        return prev;
+      }
+      return [...prev, { type: "song", song }];
+    });
+  }, []);
+
+  const pushArtistDetail = useCallback((artistName: string) => {
+    setDetailStack((prev) => {
+      const previous = prev[prev.length - 2];
+      if (previous?.type === "artist" && previous.artistName === artistName) {
+        return prev.slice(0, -1);
+      }
+      const current = prev[prev.length - 1];
+      if (current?.type === "artist" && current.artistName === artistName) {
+        return prev;
+      }
+      return [...prev, { type: "artist", artistName }];
+    });
+  }, []);
+
+  const popDetail = useCallback(() => {
+    setDetailStack((prev) => prev.slice(0, -1));
+  }, []);
+
+  const closeDetail = useCallback(() => {
+    setDetailStack([]);
+  }, []);
 
   // Live Top 2000 feed with adaptive turbo-polling + server clock sync
   const live = useLiveTop2000();
@@ -212,27 +260,27 @@ export function DashboardShell() {
     });
   };
 
-  const handleCompareFromDrawer = (song: Song) => {
+  const handleCompareFromModal = (song: Song) => {
     setComparedIds((prev) => {
       if (prev.includes(song.id)) return prev;
       if (prev.length >= 5) return [...prev.slice(1), song.id];
       return [...prev, song.id];
     });
-    setSelectedSong(null);
+    closeDetail();
     setActiveTab("trends");
   };
 
-  const handleCorrelateSongFromDrawer = (song: Song) => {
+  const handleCorrelateSongFromModal = (song: Song) => {
     setCorrelateSong(song);
     setCorrelateArtist(null);
-    setSelectedSong(null);
+    closeDetail();
     setActiveTab("correlaties");
   };
 
-  const handleCorrelateArtistFromDrawer = (artist: string) => {
+  const handleCorrelateArtistFromModal = (artist: string) => {
     setCorrelateSong(null);
     setCorrelateArtist(artist);
-    setSelectedArtist(null);
+    closeDetail();
     setActiveTab("correlaties");
   };
 
@@ -262,6 +310,14 @@ export function DashboardShell() {
 
   const { years, countryNames } = dataset.meta;
   const currentYear = years[selectedYearIndex];
+  const currentDetail = detailStack[detailStack.length - 1] ?? null;
+  const previousDetail =
+    detailStack.length > 1 ? detailStack[detailStack.length - 2] : null;
+  const detailBackLabel = previousDetail
+    ? previousDetail.type === "song"
+      ? previousDetail.song.title
+      : previousDetail.artistName
+    : null;
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--text)] transition-colors">
@@ -435,8 +491,8 @@ export function DashboardShell() {
             onTogglePlay={handleTogglePlay}
             onToggleMute={handleToggleMute}
             onSetVolume={handleSetVolume}
-            onSelectSong={setSelectedSong}
-            onSelectArtist={setSelectedArtist}
+            onSelectSong={openSongDetail}
+            onSelectArtist={openArtistDetail}
           />
         )}
 
@@ -446,8 +502,8 @@ export function DashboardShell() {
             years={years}
             selectedYearIndex={selectedYearIndex}
             includeCollabs={includeCollabs}
-            onSelectSong={setSelectedSong}
-            onSelectArtist={setSelectedArtist}
+            onSelectSong={openSongDetail}
+            onSelectArtist={openArtistDetail}
             onNavigateTab={setActiveTab}
           />
         )}
@@ -458,8 +514,8 @@ export function DashboardShell() {
             years={years}
             selectedYearIndex={selectedYearIndex}
             countryNames={countryNames}
-            onSelectSong={setSelectedSong}
-            onSelectArtist={setSelectedArtist}
+            onSelectSong={openSongDetail}
+            onSelectArtist={openArtistDetail}
           />
         )}
 
@@ -471,7 +527,7 @@ export function DashboardShell() {
             countryNames={countryNames}
             includeCollabs={includeCollabs}
             onToggleCollabs={setIncludeCollabs}
-            onSelectArtist={setSelectedArtist}
+            onSelectArtist={openArtistDetail}
           />
         )}
 
@@ -482,8 +538,8 @@ export function DashboardShell() {
             selectedYearIndex={selectedYearIndex}
             comparedSongs={comparedSongs}
             onToggleCompare={handleToggleCompare}
-            onSelectSong={setSelectedSong}
-            onSelectArtist={setSelectedArtist}
+            onSelectSong={openSongDetail}
+            onSelectArtist={openArtistDetail}
           />
         )}
 
@@ -497,8 +553,8 @@ export function DashboardShell() {
             liveSong={liveMatchedSong}
             initialSong={correlateSong}
             initialArtist={correlateArtist}
-            onSelectSong={setSelectedSong}
-            onSelectArtist={setSelectedArtist}
+            onSelectSong={openSongDetail}
+            onSelectArtist={openArtistDetail}
           />
         )}
 
@@ -517,6 +573,44 @@ export function DashboardShell() {
         Top 2000 Archief · Editie {currentYear} · 28 edities (1999–2026) · 5.003 unieke nummers
       </footer>
 
+      {/* Centered Song & Artist Detail Modal */}
+      <DetailModal
+        open={currentDetail !== null}
+        onClose={closeDetail}
+        onBack={previousDetail ? popDetail : undefined}
+        disableKeyShortcuts={searchOpen}
+        labelledBy="detail-modal-title"
+      >
+        {currentDetail?.type === "song" ? (
+          <SongModal
+            key={`song-${currentDetail.song.id}`}
+            song={currentDetail.song}
+            years={years}
+            countryNames={countryNames}
+            backLabel={detailBackLabel}
+            onBack={previousDetail ? popDetail : undefined}
+            onClose={closeDetail}
+            onSelectArtist={pushArtistDetail}
+            onCompareSong={handleCompareFromModal}
+            onCorrelateSong={handleCorrelateSongFromModal}
+          />
+        ) : currentDetail?.type === "artist" ? (
+          <ArtistModal
+            key={`artist-${currentDetail.artistName}`}
+            artistName={currentDetail.artistName}
+            songs={songs}
+            years={years}
+            countryNames={countryNames}
+            includeCollabs={includeCollabs}
+            backLabel={detailBackLabel}
+            onBack={previousDetail ? popDetail : undefined}
+            onClose={closeDetail}
+            onSelectSong={pushSongDetail}
+            onCorrelateArtist={handleCorrelateArtistFromModal}
+          />
+        ) : null}
+      </DetailModal>
+
       {/* Global Search Modal */}
       <SearchModal
         open={searchOpen}
@@ -524,41 +618,12 @@ export function DashboardShell() {
         songs={songs}
         onSelectSong={(s) => {
           setSearchOpen(false);
-          setSelectedSong(s);
+          openSongDetail(s);
         }}
         onSelectArtist={(a) => {
           setSearchOpen(false);
-          setSelectedArtist(a);
+          openArtistDetail(a);
         }}
-      />
-
-      {/* Song Detail Drawer */}
-      <SongDrawer
-        song={selectedSong}
-        years={years}
-        countryNames={countryNames}
-        onClose={() => setSelectedSong(null)}
-        onSelectArtist={(a) => {
-          setSelectedSong(null);
-          setSelectedArtist(a);
-        }}
-        onCompareSong={handleCompareFromDrawer}
-        onCorrelateSong={handleCorrelateSongFromDrawer}
-      />
-
-      {/* Artist Detail Drawer */}
-      <ArtistDrawer
-        artistName={selectedArtist}
-        songs={songs}
-        years={years}
-        countryNames={countryNames}
-        includeCollabs={includeCollabs}
-        onClose={() => setSelectedArtist(null)}
-        onSelectSong={(s) => {
-          setSelectedArtist(null);
-          setSelectedSong(s);
-        }}
-        onCorrelateArtist={handleCorrelateArtistFromDrawer}
       />
     </div>
   );
