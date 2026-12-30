@@ -550,7 +550,7 @@ export function NewYearOverlay({ open, onClose }: NewYearOverlayProps) {
           id="nye-overlay-title"
           className="mt-2 text-2xl font-semibold tracking-tight text-white sm:text-3xl"
         >
-          Gelukkig Nieuwjaar!
+          Gelukkig nieuwjaar!
         </h2>
 
         {/* Actions */}
